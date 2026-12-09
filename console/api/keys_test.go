@@ -148,15 +148,29 @@ func TestMe_ReturnsBuildVersion(t *testing.T) {
 	}
 }
 
+func mkKey(t *testing.T, e *tenv, who, alias string, expiresAt any) created {
+	t.Helper()
+	body := map[string]any{"alias": alias, "budget_type": "unlimited"}
+	if expiresAt != nil {
+		body["expires_at"] = expiresAt
+	}
+	return decodeInto[created](t, e.as(who, "POST", "/console/api/v1/keys", body))
+}
+
+func mustArchive(t *testing.T, e *tenv, who, id string, want int) {
+	t.Helper()
+	if w := e.as(who, "POST", "/console/api/v1/keys/"+id+"/archive", nil); w.Code != want {
+		t.Fatalf("archive %s: %d %s", id, w.Code, w.Body)
+	}
+}
+
 func TestKeys_ArchiveHidesKeyFromList(t *testing.T) {
 	e := newTenv(t)
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "doomed", "budget_type": "unlimited"}))
+	c := mkKey(t, e, "member@x.io", "doomed", nil)
 	if w := e.as("member@x.io", "DELETE", "/console/api/v1/keys/"+c.Key.ID, nil); w.Code != 204 {
 		t.Fatalf("revoke: %d %s", w.Code, w.Body)
 	}
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/archive", nil); w.Code != 204 {
-		t.Fatalf("archive: %d %s", w.Code, w.Body)
-	}
+	mustArchive(t, e, "member@x.io", c.Key.ID, 204)
 	memberList := decodeInto[[]repo.APIKey](t, e.as("member@x.io", "GET", "/console/api/v1/keys", nil))
 	if len(memberList) != 0 {
 		t.Fatalf("member still sees %d keys", len(memberList))
@@ -181,10 +195,8 @@ func TestKeys_ArchiveHidesKeyFromList(t *testing.T) {
 func TestKeys_ArchiveHidesExpiredKey(t *testing.T) {
 	e := newTenv(t)
 	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "old", "budget_type": "unlimited", "expires_at": past}))
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/archive", nil); w.Code != 204 {
-		t.Fatalf("archive expired: %d %s", w.Code, w.Body)
-	}
+	c := mkKey(t, e, "member@x.io", "old", past)
+	mustArchive(t, e, "member@x.io", c.Key.ID, 204)
 	list := decodeInto[[]repo.APIKey](t, e.as("member@x.io", "GET", "/console/api/v1/keys", nil))
 	if len(list) != 0 {
 		t.Fatalf("expired key still listed: %d", len(list))
@@ -194,12 +206,10 @@ func TestKeys_ArchiveHidesExpiredKey(t *testing.T) {
 func TestKeys_ArchiveHidesGraceExpiredRotatedKey(t *testing.T) {
 	e := newTenv(t)
 	exp := time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339)
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "rot", "budget_type": "unlimited", "expires_at": exp}))
+	c := mkKey(t, e, "member@x.io", "rot", exp)
 	r := decodeInto[rotated](t, e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/rotate", map[string]any{"grace_seconds": 60}))
 	time.Sleep(3 * time.Second)
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+r.Old.ID+"/archive", nil); w.Code != 204 {
-		t.Fatalf("archive grace-expired: %d %s", w.Code, w.Body)
-	}
+	mustArchive(t, e, "member@x.io", r.Old.ID, 204)
 	list := decodeInto[[]repo.APIKey](t, e.as("member@x.io", "GET", "/console/api/v1/keys", nil))
 	// only the new key remains
 	if len(list) != 1 || list[0].ID != r.Key.ID {
@@ -210,10 +220,8 @@ func TestKeys_ArchiveHidesGraceExpiredRotatedKey(t *testing.T) {
 func TestKeys_UpdateRejectsArchivedKey(t *testing.T) {
 	e := newTenv(t)
 	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "a", "budget_type": "unlimited", "expires_at": past}))
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/archive", nil); w.Code != 204 {
-		t.Fatalf("archive: %d %s", w.Code, w.Body)
-	}
+	c := mkKey(t, e, "member@x.io", "a", past)
+	mustArchive(t, e, "member@x.io", c.Key.ID, 204)
 	future := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	w := e.as("member@x.io", "PUT", "/console/api/v1/keys/"+c.Key.ID, map[string]any{
 		"alias": "k", "budget_type": "total", "budget_nanos": 0, "expires_at": future,
@@ -226,7 +234,7 @@ func TestKeys_UpdateRejectsArchivedKey(t *testing.T) {
 func TestKeys_ArchiveKeepsLedger(t *testing.T) {
 	e := newTenv(t)
 	ctx := context.Background()
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "spent", "budget_type": "unlimited"}))
+	c := mkKey(t, e, "member@x.io", "spent", nil)
 	if w := e.as("member@x.io", "DELETE", "/console/api/v1/keys/"+c.Key.ID, nil); w.Code != 204 {
 		t.Fatalf("revoke: %d %s", w.Code, w.Body)
 	}
@@ -239,9 +247,7 @@ func TestKeys_ArchiveKeepsLedger(t *testing.T) {
 	if len(before.Rows) != 1 || before.Rows[0].CostNanos != 123 {
 		t.Fatalf("before: %+v", before)
 	}
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/archive", nil); w.Code != 204 {
-		t.Fatalf("archive: %d %s", w.Code, w.Body)
-	}
+	mustArchive(t, e, "member@x.io", c.Key.ID, 204)
 	after := decodeInto[out](t, e.as("admin@x.io", "GET", "/console/api/v1/spend?group_by=key&key_id="+c.Key.ID, nil))
 	if len(after.Rows) != 1 || after.Rows[0].CostNanos != 123 {
 		t.Fatalf("after: %+v", after)
@@ -250,24 +256,18 @@ func TestKeys_ArchiveKeepsLedger(t *testing.T) {
 
 func TestKeys_ArchiveRejectsLiveKey(t *testing.T) {
 	e := newTenv(t)
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "live", "budget_type": "unlimited"}))
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/archive", nil); w.Code != 400 {
-		t.Fatalf("active archive: %d %s", w.Code, w.Body)
-	}
+	c := mkKey(t, e, "member@x.io", "live", nil)
+	mustArchive(t, e, "member@x.io", c.Key.ID, 400)
 	// rotate with grace so old key is live-rotating
 	r := decodeInto[rotated](t, e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/rotate", map[string]any{"grace_seconds": 3600}))
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys/"+r.Old.ID+"/archive", nil); w.Code != 400 {
-		t.Fatalf("live rotating archive: %d %s", w.Code, w.Body)
-	}
+	mustArchive(t, e, "member@x.io", r.Old.ID, 400)
 }
 
 func TestKeys_ViewerCannotArchive(t *testing.T) {
 	e := newTenv(t)
-	c := decodeInto[created](t, e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "k", "budget_type": "unlimited"}))
+	c := mkKey(t, e, "member@x.io", "k", nil)
 	if w := e.as("member@x.io", "DELETE", "/console/api/v1/keys/"+c.Key.ID, nil); w.Code != 204 {
 		t.Fatalf("revoke: %d %s", w.Code, w.Body)
 	}
-	if w := e.as("viewer@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/archive", nil); w.Code != 403 {
-		t.Fatalf("viewer archive: %d %s", w.Code, w.Body)
-	}
+	mustArchive(t, e, "viewer@x.io", c.Key.ID, 403)
 }

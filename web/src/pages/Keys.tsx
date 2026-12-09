@@ -21,7 +21,7 @@ export function keyStatus(k: ApiKey, now = Date.now()): Status {
 }
 
 const tone: Record<Status, Tone> = { active: 'success', expired: 'warning', rotating: 'warning', revoked: 'error' }
-const STATUS_OPTIONS: { value: Status | 'all'; label: string }[] = [
+export const STATUS_OPTIONS: { value: Status | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'active', label: 'Active' },
   { value: 'rotating', label: 'Rotating' },
@@ -114,7 +114,8 @@ export default function Keys() {
   }
 
   const regen = grace === 0
-  const filtered = (rowsOf(keys) ?? []).filter((k) => statusFilter === 'all' || keyStatus(k) === statusFilter)
+  const rows = rowsOf(keys)
+  const filtered = rows === null ? null : rows.filter((k) => statusFilter === 'all' || keyStatus(k) === statusFilter)
   const empty = statusFilter === 'all' ? 'No API keys yet.' : `No ${statusFilter} keys yet.`
   return (
     <>
