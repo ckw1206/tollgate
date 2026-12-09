@@ -31,6 +31,13 @@ Owners (and admins, for any key) rotate a key from the console: **API keys → R
 - When an admin rotates someone else's key, the admin receives the new secret; usage still bills to the owner, and the `key.rotate` audit entry records the admin as the actor.
 - Rotation copies the expiry. If a key is about to expire, rotate it, then edit the new key's **Expires on**.
 
+## API key deletion
+
+Owners (and admins, for any key) delete a revoked or expired key from the console: **API keys → Delete**, then confirm. The server-side mirror is `POST /console/api/v1/keys/{id}/archive` → 204.
+
+- Delete appears only on revoked or expired rows (including grace-expired rotated keys). Live keys keep **Revoke** as their only exit; the server refuses to archive a live key.
+- There is no undo. Deleting removes the key from the console list for good, but its spend history stays in the totals: `spend_logs` rows survive and the spend view keeps bucketing them by key id. The ledger is the source of truth.
+
 ## First-run setup
 
 While the users table is empty, `serve` generates a one-time setup token at startup and logs it once at WARN: `First-run setup: {BASE_URL}/setup?token=…`. The token lives only in memory and changes on every restart. Whoever can read the log can create the first admin, so treat the log like a secret until setup is done. `tollgate admin create` is the headless alternative.
