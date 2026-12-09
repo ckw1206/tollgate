@@ -122,6 +122,27 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+func (s *Server) archiveKey(w http.ResponseWriter, r *http.Request) {
+	k, ok := s.ownedKey(w, r)
+	if !ok {
+		return
+	}
+	if k.ArchivedAt != nil {
+		notFound(w)
+		return
+	}
+	if k.RevokedAt == nil && (k.ExpiresAt == nil || k.ExpiresAt.After(time.Now())) {
+		badRequest(w, "keys can't be deleted until revoked or expired")
+		return
+	}
+	if err := s.Store.ArchiveKey(r.Context(), k.ID); err != nil {
+		storeErr(w, err)
+		return
+	}
+	s.audit(r, "key.archive", "api_keys", k.ID, k, nil)
+	w.WriteHeader(204)
+}
+
 const maxRotateGrace = 7 * 24 * 3600
 
 func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
