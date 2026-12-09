@@ -174,3 +174,29 @@ func TestRotateKey_ConcurrentSingleUse(t *testing.T) {
 		t.Fatalf("ok=%d unexpected=%v keys=%d", ok, other, len(keys))
 	}
 }
+
+func TestArchiveKey_RejectsLiveKeyAcceptsDead(t *testing.T) {
+	s, g := newStore(t)
+	ctx := context.Background()
+	u := admin(t, s, g)
+	past := time.Now().Add(-time.Minute)
+	_, live, _ := s.CreateKey(ctx, u.ID, repo.KeyInput{Alias: "live", GroupID: g.ID, BudgetType: "unlimited"})
+	_, expired, _ := s.CreateKey(ctx, u.ID, repo.KeyInput{Alias: "dead", GroupID: g.ID, BudgetType: "unlimited", ExpiresAt: &past})
+
+	if err := s.ArchiveKey(ctx, live.ID); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("live archive: %v", err)
+	}
+	if err := s.ArchiveKey(ctx, expired.ID); err != nil {
+		t.Fatalf("archive expired: %v", err)
+	}
+	got, err := s.GetKey(ctx, expired.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ArchivedAt == nil || got.RevokedAt == nil {
+		t.Fatalf("archived row not stamped: archived=%v revoked=%v", got.ArchivedAt, got.RevokedAt)
+	}
+	if err := s.ArchiveKey(ctx, expired.ID); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("second archive: %v", err)
+	}
+}
