@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.6.0](https://github.com/ckw1206/tollgate/compare/v0.5.0...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* **keys:** status filter and soft delete for API keys ([#72](https://github.com/ckw1206/tollgate/issues/72)) ([825a07b](https://github.com/ckw1206/tollgate/commit/825a07baa148c80a896be768cc6a701c76c81082))
+
+
+### Dependencies
+
+* **compose:** run the released GHCR image; build locally via the dev overlay ([#65](https://github.com/ckw1206/tollgate/issues/65)) ([1110222](https://github.com/ckw1206/tollgate/commit/1110222c2a63d0230618ba181c4059de1f1611ab))
+* **deps:** bump the go group across 1 directory with 6 updates ([83d7f39](https://github.com/ckw1206/tollgate/commit/83d7f39fd4ab6829dbf01bdbc878b35f00e10c3c))
+* **deps:** bump the npm group across 1 directory with 2 updates ([#52](https://github.com/ckw1206/tollgate/issues/52)) ([8dd8bd5](https://github.com/ckw1206/tollgate/commit/8dd8bd5b11c79a2a73aa86535e891f5e663cd9a0))
+* **deps:** bump the npm group across 1 directory with 8 updates ([50e2f6b](https://github.com/ckw1206/tollgate/commit/50e2f6b6c8a4274ed15f0a6d7ffdf9f6d190476c))
+
 ## [0.5.0](https://github.com/ckw1206/tollgate/compare/v0.4.0...v0.5.0) (2026-11-05)
 
 
