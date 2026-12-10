@@ -21,6 +21,13 @@ export function keyStatus(k: ApiKey, now = Date.now()): Status {
 }
 
 const tone: Record<Status, Tone> = { active: 'success', expired: 'warning', rotating: 'warning', revoked: 'error' }
+export const STATUS_OPTIONS: { value: Status | 'all'; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'active', label: 'Active' },
+  { value: 'rotating', label: 'Rotating' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'revoked', label: 'Revoked' },
+]
 
 const GRACE = [
   { value: 0, label: 'Revoke now' },
@@ -43,10 +50,12 @@ export default function Keys() {
   const [editing, setEditing] = useState<ApiKey | 'new' | null>(null)
   const [secret, setSecret] = useState<{ title: string; raw: string; until?: string } | null>(null)
   const [revoking, setRevoking] = useState<ApiKey | null>(null)
+  const [deleting, setDeleting] = useState<ApiKey | null>(null)
   const [rotating, setRotating] = useState<ApiKey | null>(null)
   const [grace, setGrace] = useState(86400)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<Status | 'all'>('all')
 
   const email = (id: string) => users.data?.find((u) => u.id === id)?.email ?? short(id)
   const groupName = (id: string) => groups.data?.find((g) => g.id === id)?.name ?? short(id)
@@ -78,16 +87,21 @@ export default function Keys() {
 
   const writable = can('keys:write_own')
   const actions = (k: ApiKey) => {
+    if (!writable) return null
     const s = keyStatus(k)
-    if (!writable || s === 'revoked') return null
+    const del = (s === 'revoked' || s === 'expired')
+      ? <Button size="sm" variant="ghost" onClick={() => setDeleting(k)}>Delete</Button>
+      : null
+    if (s === 'revoked') return <RowActions>{del}</RowActions>
     const revoke = <Button size="sm" variant="danger" onClick={() => setRevoking(k)}>{s === 'rotating' ? 'Revoke now' : 'Revoke'}</Button>
     // A rotated key never gets Edit or Rotate, even after it expires: Edit could push its expiry out again.
-    if (k.rotated_at) return <RowActions>{revoke}</RowActions>
+    if (k.rotated_at) return <RowActions>{revoke}{del}</RowActions>
     return (
       <RowActions>
         <Button size="sm" variant="ghost" onClick={() => open(k)}>Edit</Button>
         {s === 'active' && <Button size="sm" variant="ghost" onClick={() => openRotate(k)}>Rotate</Button>}
         {revoke}
+        {del}
       </RowActions>
     )
   }
@@ -100,13 +114,19 @@ export default function Keys() {
   }
 
   const regen = grace === 0
+  const rows = rowsOf(keys)
+  const filtered = rows === null ? null : rows.filter((k) => statusFilter === 'all' || keyStatus(k) === statusFilter)
+  const empty = statusFilter === 'all' ? 'No API keys yet.' : `No ${statusFilter} keys yet.`
   return (
     <>
       <PageHeader title="API keys">{writable && <Button onClick={() => open('new')}>New key</Button>}</PageHeader>
       <div className="mb-4"><ErrorText>{keys.error}</ErrorText></div>
+      <div className="mb-4">
+        <Segmented label="Filter keys by status" value={statusFilter} onChange={setStatusFilter} options={STATUS_OPTIONS} />
+      </div>
       <Table
-        rows={rowsOf(keys)}
-        empty="No API keys yet."
+        rows={filtered}
+        empty={empty}
         rowKey={(k) => k.id}
         rowLabel={(k) => k.alias}
         expand={(k) => (
@@ -183,6 +203,16 @@ export default function Keys() {
           confirm="Revoke"
           onConfirm={() => api(`/console/api/v1/keys/${revoking.id}`, { method: 'DELETE' }).finally(keys.reload)}
           onClose={() => setRevoking(null)}
+        />
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete "${deleting.alias}"?`}
+          body="This removes it from the console list for good while its spend history stays in the totals."
+          confirm="Delete"
+          onConfirm={() => api(`/console/api/v1/keys/${deleting.id}/archive`, { method: 'POST' }).finally(keys.reload)}
+          onClose={() => setDeleting(null)}
         />
       )}
 

@@ -17,6 +17,7 @@ type APIKey struct {
 	ExpiresAt  *time.Time `json:"expires_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
 	RotatedAt  *time.Time `json:"rotated_at"`
+	ArchivedAt *time.Time `json:"archived_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
@@ -49,12 +50,12 @@ func GenerateKey() (raw, hash, prefix string) {
 
 const keyCols = `k.id, k.key_prefix, k.alias, k.user_id, k.group_id, k.models,
 	k.budget_type, k.budget_nanos, k.spend_nanos, k.budget_reset_at, k.rpm_limit, k.tpm_limit,
-	k.expires_at, k.revoked_at, k.rotated_at, k.last_used_at, k.created_at`
+	k.expires_at, k.revoked_at, k.rotated_at, k.archived_at, k.last_used_at, k.created_at`
 
 func keyDest(k *APIKey) []any {
 	return []any{&k.ID, &k.KeyPrefix, &k.Alias, &k.UserID, &k.GroupID, &k.Models,
 		&k.BudgetType, &k.BudgetNanos, &k.SpendNanos, &k.BudgetResetAt, &k.RPMLimit, &k.TPMLimit,
-		&k.ExpiresAt, &k.RevokedAt, &k.RotatedAt, &k.LastUsedAt, &k.CreatedAt}
+		&k.ExpiresAt, &k.RevokedAt, &k.RotatedAt, &k.ArchivedAt, &k.LastUsedAt, &k.CreatedAt}
 }
 
 func scanKey(r scanner) (*APIKey, error) {
@@ -87,7 +88,7 @@ func (s *Store) GetKey(ctx context.Context, id string) (*APIKey, error) {
 
 // ListKeys returns keys owned by userID, or all keys when userID is "".
 func (s *Store) ListKeys(ctx context.Context, userID string) ([]APIKey, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+keyCols+` FROM api_keys k WHERE $1 = '' OR k.user_id::text = $1 ORDER BY k.created_at DESC`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT `+keyCols+` FROM api_keys k WHERE ($1 = '' OR k.user_id::text = $1) AND k.archived_at IS NULL ORDER BY k.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +120,14 @@ func (s *Store) UpdateKey(ctx context.Context, id string, in KeyInput) (*APIKey,
 
 func (s *Store) RevokeKey(ctx context.Context, id string) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE api_keys SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL`, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *Store) ArchiveKey(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE api_keys SET archived_at = now(), revoked_at = COALESCE(revoked_at, now()) WHERE id=$1 AND archived_at IS NULL AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now()))`, id)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

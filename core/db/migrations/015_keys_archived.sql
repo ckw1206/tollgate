@@ -1,0 +1,1 @@
+ALTER TABLE api_keys ADD COLUMN archived_at TIMESTAMPTZ;
