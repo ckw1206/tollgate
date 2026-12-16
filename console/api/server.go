@@ -29,8 +29,9 @@ type Server struct {
 	Version, Commit string // build info for /auth/me, set by main from -ldflags
 	// SpendRetentionDays is how long per-request spend_logs are kept (SPEND_RETENTION_DAYS);
 	// /auth/me reports it so the dashboard can say when request rows are pruned. 0 = unknown.
-	SpendRetentionDays int
-	Setup              *SetupToken // first-run setup token; nil when users existed at startup
+	SpendRetentionDays                 int
+	Setup                              *SetupToken // first-run setup token; nil when users existed at startup
+	GoogleClientID, GoogleClientSecret string      // optional; empty disables Google sign-in
 }
 
 const p = "/console/api/v1"
@@ -46,6 +47,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 		"GET /auth/setup":                  http.HandlerFunc(s.setupNeeded),
 		"POST /auth/setup":                 http.HandlerFunc(s.setup),
 		"GET /auth/landing":                http.HandlerFunc(s.landing),
+		"GET /auth/google":                 http.HandlerFunc(s.googleStart),
+		"GET /auth/google/callback":        http.HandlerFunc(s.googleCallback),
 		"GET " + p + "/invites":            req(rbac.InvitesRead, s.listInvites),
 		"POST " + p + "/invites":           req(rbac.InvitesWrite, s.createInvite),
 		"DELETE " + p + "/invites/{id}":    req(rbac.InvitesWrite, s.revokeInvite),
