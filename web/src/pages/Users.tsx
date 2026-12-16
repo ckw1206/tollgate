@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { short, when } from '../api'
+import { api, short, when } from '../api'
 import { useAuth } from '../auth'
 import CreateUserDialog from '../components/CreateUserDialog'
 import EditUserDialog from '../components/EditUserDialog'
@@ -16,6 +16,15 @@ function modelsText(u: User, g: Group | undefined) {
   return u.extra_models.length ? `${base} + ${u.extra_models.join(', ')}` : base
 }
 
+// userStatus: disabled wins — an admin's explicit action — then pending, then active.
+export function userStatus(u: { pending: boolean; disabled: boolean }): 'pending' | 'disabled' | 'active' {
+  if (u.disabled) return 'disabled'
+  if (u.pending) return 'pending'
+  return 'active'
+}
+
+const statusTone = { pending: 'warning', disabled: 'error', active: 'success' } as const
+
 export default function Users() {
   const { me, can } = useAuth()
   const users = useLoad<User[]>('/console/api/v1/users')
@@ -25,7 +34,16 @@ export default function Users() {
   const [url, setUrl] = useState('')
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<User | null>(null)
+  const [approveError, setApproveError] = useState('')
   const [created, setCreated] = useState<{ email: string; password: string } | null>(null)
+
+  const approve = (u: User) => {
+    setApproveError('')
+    void api('/console/api/v1/users/' + u.id, { method: 'PUT', body: { pending: false } }).then(
+      () => users.reload(),
+      (e: Error) => setApproveError(e.message),
+    )
+  }
 
   const groupOf = (u: User) => groups.data?.find((g) => g.id === u.group_id)
   const groupName = (id: string) => groups.data?.find((g) => g.id === id)?.name ?? short(id)
@@ -36,12 +54,15 @@ export default function Users() {
       <PageHeader
         title="Users & groups"
         tabs={PEOPLE_TABS}
-        description="No self-signup — create an account directly, or send a one-time invite link."
+        description="Create an account directly, send a one-time invite link, or let users sign in with Google — those wait for approval."
       >
         {writable && <Button disabled={!groups.data} onClick={() => setCreating(true)}>Create user</Button>}
         {can('invites:write') && <Button variant="ghost" disabled={!groups.data} onClick={() => setInviting(true)}>Invite user</Button>}
       </PageHeader>
-      <div className="mb-4"><ErrorText>{users.error}</ErrorText></div>
+      <div className="mb-4">
+        <ErrorText>{users.error}</ErrorText>
+        <ErrorText>{approveError}</ErrorText>
+      </div>
       <Table
         rows={rowsOf(users)}
         empty="No users yet."
@@ -52,15 +73,20 @@ export default function Users() {
           { head: 'Group', cell: (u) => groupName(u.group_id) },
           { head: 'Models', cell: (u) => modelsText(u, groupOf(u)) },
           { head: 'Joined', cell: (u) => when(u.created_at) },
-          { head: 'Status', cell: (u) => (u.disabled ? <Badge tone="error">disabled</Badge> : <Badge tone="success">active</Badge>) },
+          { head: 'Status', cell: (u) => <Badge tone={statusTone[userStatus(u)]}>{userStatus(u)}</Badge> },
           {
             head: '',
             cell: (u) =>
-              editable(u) && (
+              (writable && u.pending) || editable(u) ? (
                 <RowActions>
-                  <Button size="sm" variant="ghost" onClick={() => setEditing(u)}>Edit</Button>
+                  {writable && u.pending && (
+                    <Button size="sm" onClick={() => void approve(u)}>Approve</Button>
+                  )}
+                  {editable(u) && (
+                    <Button size="sm" variant="ghost" onClick={() => setEditing(u)}>Edit</Button>
+                  )}
                 </RowActions>
-              ),
+              ) : null,
           },
         ]}
       />
