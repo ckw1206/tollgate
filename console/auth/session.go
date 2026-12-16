@@ -75,6 +75,13 @@ func (s *Sessions) Require(p rbac.Permission, h http.HandlerFunc) http.Handler {
 			api.WriteError(w, 401, "authentication_error", "not_signed_in", "sign in required")
 			return
 		}
+		// Pending accounts may only check their status and sign out; everything else
+		// waits for an admin to approve them. The row is re-read per request, so
+		// approval applies on the next request without re-login.
+		if u.Pending && r.URL.Path != "/auth/me" && r.URL.Path != "/auth/logout" {
+			api.WriteError(w, 403, "permission_error", "pending_approval", "account is awaiting approval")
+			return
+		}
 		if p != "" && !rbac.Has(u.Role, p) {
 			api.WriteError(w, 403, "permission_error", "forbidden", "you don't have permission to do that")
 			return
