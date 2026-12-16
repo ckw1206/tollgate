@@ -50,6 +50,8 @@ Console requests that change state must send `Content-Type: application/json` an
 
 See [.env.example](.env.example). `DATABASE_URL`, `REDIS_URL`, `ENCRYPTION_KEY` (32 bytes hex), and `BASE_URL` are required.
 
+`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` optionally enable **Sign in with Google**; accounts created that way are pending until an admin approves them (Users page).
+
 ## Production notes
 
 - Put it behind a TLS-terminating reverse proxy and set `BASE_URL` to the public `https://` URL. Set `TRUSTED_PROXIES` to the proxy's CIDR so client IPs in the audit log and login throttling are real.
