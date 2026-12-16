@@ -99,6 +99,7 @@ func TestGoogleCallback(t *testing.T) {
 		{"existing", `{"email":"member@x.io","email_verified":true,"name":"M"}`, "st2", "ok", "member"},
 		{"disabled", `{"email":"member@x.io","email_verified":true,"name":"M"}`, "st3", "err", "disabled"},
 		{"unverified", `{"email":"u@x.io","email_verified":false,"name":"U"}`, "st4", "err", ""},
+		{"missing email", `{"email_verified":true,"name":"M"}`, "st6", "err", ""},
 		{"bad state", `{"email":"b@x.io","email_verified":true,"name":"B"}`, "nope", "err", ""},
 	}
 	for _, tc := range cases {
