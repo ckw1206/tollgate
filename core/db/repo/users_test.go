@@ -140,3 +140,48 @@ func TestUpdateUser_Password(t *testing.T) {
 		t.Fatalf("empty password changed it: %+v %v", got, err)
 	}
 }
+
+func TestCreatePendingUser(t *testing.T) {
+	s, g := newStore(t)
+	ctx := context.Background()
+	u, err := s.CreatePendingUser(ctx, " New@X.io ", "New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.Pending || u.Role != "member" || u.GroupID != g.ID || u.Email != "new@x.io" {
+		t.Fatalf("got %+v", u)
+	}
+	if repo.CheckPassword(u, "hunter22hunter22") {
+		t.Fatal("password must be a random token nobody knows")
+	}
+	if _, err := s.CreatePendingUser(ctx, "new@x.io", "Dup"); !errors.Is(err, repo.ErrConflict) {
+		t.Fatalf("duplicate: %v", err)
+	}
+}
+
+func TestCreateUser_NotPending(t *testing.T) {
+	s, g := newStore(t)
+	u, err := s.CreateUser(context.Background(), "a@x.io", "A", "hunter22hunter22", "member", g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Pending {
+		t.Fatal("existing creation paths must stay active")
+	}
+}
+
+func TestUpdateUser_Pending(t *testing.T) {
+	s, g := newStore(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, "p@x.io", "P", "hunter22hunter22", "member", g.ID)
+	yes, no := true, false
+	if v, err := s.UpdateUser(ctx, u.ID, repo.UserUpdate{Pending: &yes}); err != nil || !v.Pending {
+		t.Fatalf("set: %v %+v", err, v)
+	}
+	if v, err := s.UpdateUser(ctx, u.ID, repo.UserUpdate{}); err != nil || !v.Pending {
+		t.Fatalf("absent must not change: %v %+v", err, v)
+	}
+	if v, err := s.UpdateUser(ctx, u.ID, repo.UserUpdate{Pending: &no}); err != nil || v.Pending {
+		t.Fatalf("clear: %v %+v", err, v)
+	}
+}
