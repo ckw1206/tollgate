@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,6 +169,31 @@ func TestGoogleUnconfigured(t *testing.T) {
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 404 {
 			t.Errorf("%s: got %d want 404", path, w.Code)
+		}
+	}
+}
+
+func TestLandingGoogleFlag(t *testing.T) {
+	newHandler := func(google bool) http.Handler {
+		s := repo.New(dbtest.New(t))
+		mr := miniredis.RunT(t)
+		c := cache.FromClient(redis.NewClient(&redis.Options{Addr: mr.Addr()}))
+		srv := &Server{Store: s, Cache: c, BaseURL: base, Sessions: &auth.Sessions{Cache: c, Store: s, TTL: time.Hour}}
+		if google {
+			srv.GoogleClientID, srv.GoogleClientSecret = "cid", "secret"
+		}
+		mux := http.NewServeMux()
+		srv.Register(mux)
+		return mux
+	}
+	for _, tc := range []struct {
+		google bool
+		want   string
+	}{{false, `"google":false`}, {true, `"google":true`}} {
+		w := httptest.NewRecorder()
+		newHandler(tc.google).ServeHTTP(w, httptest.NewRequest("GET", "/auth/landing", nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatalf("google=%v: %d %s", tc.google, w.Code, w.Body)
 		}
 	}
 }

@@ -133,9 +133,10 @@ func (s *Server) landing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=60")
-	api.WriteJSON(w, 200, map[string]string{
+	api.WriteJSON(w, 200, map[string]any{
 		"server_name": st.ServerName, "server_icon": st.ServerIcon,
 		"landing_headline": st.LandingHeadline, "landing_tagline": st.LandingTagline,
 		"version": s.Version, "commit": s.Commit,
+		"google": s.googleEnabled(),
 	})
 }

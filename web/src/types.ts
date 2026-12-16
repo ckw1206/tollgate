@@ -173,6 +173,7 @@ export interface LandingInfo {
   landing_tagline: string
   version: string
   commit: string
+  google: boolean
 }
 
 // /auth/me adds the build version to the settings row (read-only).
