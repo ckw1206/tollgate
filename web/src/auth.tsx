@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { Navigate, useLocation } from 'react-router-dom'
 import { api, setServerTimezone } from './api'
 import type { Me } from './types'
+import Pending from './pages/Pending'
 
 interface AuthCtx {
   me: Me | null
@@ -47,6 +48,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   // Signed out: the console root shows the landing page; any other route asks to sign in.
   if (!me && loc.pathname === '/') return <Navigate to="/welcome" replace />
   if (!me) return <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />
+  // Pending accounts see the waiting page instead of the console (the server enforces
+  // the same rule in Sessions.Require).
+  if (me.user.pending) return <Pending />
   return <>{children}</>
 }
 
