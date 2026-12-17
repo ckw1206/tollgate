@@ -11,6 +11,7 @@ import Invite from './pages/Invite'
 import Invites from './pages/Invites'
 import Keys from './pages/Keys'
 import Landing from './pages/Landing'
+import LinkConfirm from './pages/LinkConfirm'
 import Models from './pages/Models'
 import People from './pages/People'
 import Playground from './pages/Playground'
@@ -42,6 +43,7 @@ export default function App() {
           <Route path="/login" element={<SignIn />} />
           <Route path="/setup" element={<SignIn setupRoute />} />
           <Route path="/invite/:token" element={<Invite />} />
+          <Route path="/link" element={<LinkConfirm />} />
           <Route element={<RequireAuth><Layout /></RequireAuth>}>
             <Route index element={<Gate perm="spend:read_own"><Dashboard /></Gate>} />
             {pages.map((p) => <Route key={p.path} path={p.path} element={<Gate perm={p.perm}>{p.el}</Gate>} />)}
