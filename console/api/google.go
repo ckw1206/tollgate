@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"tollgate/console/auth"
+	"tollgate/core/api"
 	"tollgate/core/db/repo"
 )
 
@@ -95,7 +97,15 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil && u.Disabled:
 		fail() // disabled accounts stay out, same as password login
-	case err == nil: // existing account: sign in as-is
+	case err == nil && u.GoogleLinked: // linked before: remember the link, sign in directly
+	case err == nil: // existing but not linked: the password must confirm the link
+		token := repo.RandomToken(32)
+		if err = s.Cache.SetLinkToken(r.Context(), token, u.ID, 5*time.Minute); err != nil {
+			storeErr(w, err)
+			return
+		}
+		http.Redirect(w, r, "/link?token="+url.QueryEscape(token), http.StatusFound)
+		return
 	case errors.Is(err, repo.ErrNotFound):
 		if u, err = s.Store.CreatePendingUser(r.Context(), email, ui.Name); err != nil {
 			slog.Error("google create pending user", "err", err)
@@ -112,6 +122,53 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// linkConfirm completes a Google link: the browser presents the link token issued by
+// the callback plus the existing account's password. The password is the proof of
+// ownership; on a match the account is marked linked and a session starts.
+func (s *Server) linkConfirm(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Token, Password string }
+	if !decode(w, r, &in) {
+		return
+	}
+	userID, ok := s.Cache.GetLinkToken(r.Context(), in.Token)
+	if !ok {
+		api.WriteError(w, 400, "invalid_request", "invalid_link_token", "link expired or invalid; sign in with Google again")
+		return
+	}
+	u, err := s.Store.GetUser(r.Context(), userID)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	ip := auth.ClientIP(r, s.TrustedProxies)
+	if blocked, err := s.Cache.LoginBlocked(r.Context(), ip, u.Email); err != nil || blocked {
+		if err != nil {
+			slog.Error("link throttle", "err", err)
+		}
+		api.WriteError(w, 429, "rate_limit_error", "too_many_attempts", "too many failed attempts; try again in 15 minutes")
+		return
+	}
+	if !repo.CheckPassword(u, in.Password) {
+		s.Cache.RecordLoginFailure(r.Context(), ip, u.Email)
+		api.WriteError(w, 401, "authentication_error", "invalid_credentials", "invalid email or password")
+		return
+	}
+	s.Cache.ClearLoginFailures(r.Context(), u.Email)
+	if err := s.Cache.DelLinkToken(r.Context(), in.Token); err != nil {
+		storeErr(w, err)
+		return
+	}
+	if err := s.Store.MarkGoogleLinked(r.Context(), u.ID); err != nil {
+		storeErr(w, err)
+		return
+	}
+	if err := s.Sessions.Start(r.Context(), w, u.ID); err != nil {
+		storeErr(w, err)
+		return
+	}
+	api.WriteJSON(w, 200, u)
 }
 
 func fetchGoogleUserinfo(r *http.Request, accessToken string) (*googleUserInfo, error) {

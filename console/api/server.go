@@ -49,6 +49,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		"GET /auth/landing":                http.HandlerFunc(s.landing),
 		"GET /auth/google":                 http.HandlerFunc(s.googleStart),
 		"GET /auth/google/callback":        http.HandlerFunc(s.googleCallback),
+		"POST /auth/google/link":           http.HandlerFunc(s.linkConfirm),
 		"GET " + p + "/invites":            req(rbac.InvitesRead, s.listInvites),
 		"POST " + p + "/invites":           req(rbac.InvitesWrite, s.createInvite),
 		"DELETE " + p + "/invites/{id}":    req(rbac.InvitesWrite, s.revokeInvite),
