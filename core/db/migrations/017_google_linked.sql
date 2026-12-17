@@ -1,0 +1,1 @@
+ALTER TABLE users ADD COLUMN google_linked BOOLEAN NOT NULL DEFAULT false;

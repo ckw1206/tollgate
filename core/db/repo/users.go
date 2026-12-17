@@ -20,6 +20,7 @@ type User struct {
 	GroupID      string    `json:"group_id"`
 	Disabled     bool      `json:"disabled"`
 	Pending      bool      `json:"pending"`
+	GoogleLinked bool      `json:"google_linked"`
 	ExtraModels  []string  `json:"extra_models"` // granted on top of the group's; empty = none
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -35,11 +36,11 @@ type UserUpdate struct {
 	Password    *string   `json:"password"` // absent or empty string = no change; non-empty is bcrypt(12)ed here, by the data layer
 }
 
-const userCols = `id, email, name, password_hash, role, group_id, disabled, pending, extra_models, created_at, updated_at`
+const userCols = `id, email, name, password_hash, role, group_id, disabled, pending, google_linked, extra_models, created_at, updated_at`
 
 func scanUser(r scanner) (*User, error) {
 	var u User
-	err := r.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.GroupID, &u.Disabled, &u.Pending, &u.ExtraModels, &u.CreatedAt, &u.UpdatedAt)
+	err := r.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.GroupID, &u.Disabled, &u.Pending, &u.GoogleLinked, &u.ExtraModels, &u.CreatedAt, &u.UpdatedAt)
 	return &u, notFound(err)
 }
 
@@ -91,12 +92,19 @@ func (s *Store) CreatePendingUser(ctx context.Context, email, name string) (*Use
 		return nil, err
 	}
 	u, err := scanUser(s.pool.QueryRow(ctx, `
-		INSERT INTO users (email, name, password_hash, role, group_id, pending)
-		SELECT $1::text, $2::text, $3::text, 'member'::user_role, g.id, true FROM groups g
+		INSERT INTO users (email, name, password_hash, role, group_id, pending, google_linked)
+		SELECT $1::text, $2::text, $3::text, 'member'::user_role, g.id, true, true FROM groups g
 		WHERE g.name = 'default'
 		RETURNING `+userCols,
 		strings.ToLower(strings.TrimSpace(email)), name, h))
 	return u, conflict(err)
+}
+
+// MarkGoogleLinked records that an account has confirmed its Google link (password
+// verified once); subsequent Google sign-ins to it skip the password.
+func (s *Store) MarkGoogleLinked(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET google_linked = true, updated_at = now() WHERE id = $1`, id)
+	return err
 }
 
 func (s *Store) CountUsers(ctx context.Context) (n int, err error) {

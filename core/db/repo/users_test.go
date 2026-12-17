@@ -185,3 +185,38 @@ func TestUpdateUser_Pending(t *testing.T) {
 		t.Fatalf("clear: %v %+v", err, v)
 	}
 }
+
+func TestCreateUser_NotGoogleLinked(t *testing.T) {
+	s, g := newStore(t)
+	u, err := s.CreateUser(context.Background(), "a@x.io", "A", "hunter22hunter22", "member", g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.GoogleLinked {
+		t.Fatal("password/invite/admin accounts start unlinked")
+	}
+}
+
+func TestCreatePendingUser_MarksLinked(t *testing.T) {
+	s, _ := newStore(t)
+	u, err := s.CreatePendingUser(context.Background(), "g@x.io", "G")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.GoogleLinked {
+		t.Fatal("Google-created accounts must be linked so re-sign-in skips the password wall")
+	}
+}
+
+func TestMarkGoogleLinked(t *testing.T) {
+	s, g := newStore(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, "m@x.io", "M", "hunter22hunter22", "member", g.ID)
+	if err := s.MarkGoogleLinked(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetUserByEmail(ctx, "m@x.io")
+	if err != nil || !got.GoogleLinked {
+		t.Fatalf("after mark: %v %+v", err, got)
+	}
+}
