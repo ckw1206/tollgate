@@ -20,6 +20,7 @@ export default function SignIn({ setupRoute = false }: { setupRoute?: boolean })
   const [done, setDone] = useState(false)
   // Read ?token= once (the setup card shows on /login too), then strip it from the address bar.
   const [token] = useState(() => params.get('token') ?? '')
+  const googleErr = params.get('error') === 'google' ? 'Google sign-in failed. Try again, or use email.' : ''
 
   useEffect(() => {
     if (params.has('token')) navigate(loc.pathname, { replace: true, state: loc.state }) // history.replaceState under the hood
@@ -50,7 +51,7 @@ export default function SignIn({ setupRoute = false }: { setupRoute?: boolean })
           }}
         />
       ) : needed === false ? (
-        <SignInCard info={info} notice={notice || (from.startsWith('/docs') ? 'Sign in to read the API docs.' : '')} from={from} />
+        <SignInCard info={info} notice={googleErr || notice || (from.startsWith('/docs') ? 'Sign in to read the API docs.' : '')} from={from} />
       ) : null}
     </AuthShell>
   )
@@ -88,6 +89,14 @@ function SignInCard({ info, notice, from }: { info: LandingInfo | null; notice: 
       <LandingField label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
       <ErrorText>{error}</ErrorText>
       <LandingButton busy={busy}>{busy ? 'Signing in…' : 'Sign in'}</LandingButton>
+      {info?.google && (
+        <a
+          href="/auth/google"
+          className="flex h-11 items-center justify-center rounded-md border border-border bg-background font-medium text-foreground hover:bg-accent"
+        >
+          Sign in with Google
+        </a>
+      )}
       <span className="text-[13px] text-muted-foreground">New here? Ask an admin for an invite link.</span>
     </form>
   )

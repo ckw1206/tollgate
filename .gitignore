@@ -40,5 +40,8 @@ web/dist/*
 # Local planning docs
 docs/superpowers/
 
+# Git worktrees for feature work
+.worktrees/
+
 # Local Go build cache (workspace-local, never committed)
 .gocache/

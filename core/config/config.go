@@ -18,6 +18,8 @@ type Config struct {
 	TrustedProxies     []netip.Prefix
 	CookieInsecure     bool
 	SpendRetentionDays int
+	GoogleClientID     string // optional; empty disables Google sign-in
+	GoogleClientSecret string
 }
 
 func Load() (*Config, error) {
@@ -48,6 +50,8 @@ func Load() (*Config, error) {
 		c.TrustedProxies = append(c.TrustedProxies, p)
 	}
 	c.CookieInsecure = os.Getenv("COOKIE_INSECURE") == "true"
+	c.GoogleClientID = os.Getenv("GOOGLE_CLIENT_ID")
+	c.GoogleClientSecret = os.Getenv("GOOGLE_CLIENT_SECRET")
 	if c.SpendRetentionDays, err = strconv.Atoi(envOr("SPEND_RETENTION_DAYS", "90")); err != nil || c.SpendRetentionDays < 1 {
 		return nil, fmt.Errorf("SPEND_RETENTION_DAYS must be a positive integer")
 	}

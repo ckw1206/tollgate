@@ -19,6 +19,8 @@ type User struct {
 	Role         string    `json:"role"`
 	GroupID      string    `json:"group_id"`
 	Disabled     bool      `json:"disabled"`
+	Pending      bool      `json:"pending"`
+	GoogleLinked bool      `json:"google_linked"`
 	ExtraModels  []string  `json:"extra_models"` // granted on top of the group's; empty = none
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -29,15 +31,16 @@ type UserUpdate struct {
 	Role        *string   `json:"role"`
 	GroupID     *string   `json:"group_id"`
 	Disabled    *bool     `json:"disabled"`
+	Pending     *bool     `json:"pending"`
 	ExtraModels *[]string `json:"extra_models"`
 	Password    *string   `json:"password"` // absent or empty string = no change; non-empty is bcrypt(12)ed here, by the data layer
 }
 
-const userCols = `id, email, name, password_hash, role, group_id, disabled, extra_models, created_at, updated_at`
+const userCols = `id, email, name, password_hash, role, group_id, disabled, pending, google_linked, extra_models, created_at, updated_at`
 
 func scanUser(r scanner) (*User, error) {
 	var u User
-	err := r.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.GroupID, &u.Disabled, &u.ExtraModels, &u.CreatedAt, &u.UpdatedAt)
+	err := r.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.GroupID, &u.Disabled, &u.Pending, &u.GoogleLinked, &u.ExtraModels, &u.CreatedAt, &u.UpdatedAt)
 	return &u, notFound(err)
 }
 
@@ -78,6 +81,30 @@ func createUser(ctx context.Context, q rowQuerier, email, name, password, role, 
 		VALUES ($1, $2, $3, $4, $5) RETURNING `+userCols,
 		strings.ToLower(strings.TrimSpace(email)), name, h, role, groupID))
 	return u, conflict(err)
+}
+
+// CreatePendingUser creates an account that must be approved before it can be used
+// (Google sign-in). The password is a random token nobody knows: these accounts can
+// never sign in with a password.
+func (s *Store) CreatePendingUser(ctx context.Context, email, name string) (*User, error) {
+	h, err := hashPassword(RandomToken(32))
+	if err != nil {
+		return nil, err
+	}
+	u, err := scanUser(s.pool.QueryRow(ctx, `
+		INSERT INTO users (email, name, password_hash, role, group_id, pending, google_linked)
+		SELECT $1::text, $2::text, $3::text, 'member'::user_role, g.id, true, true FROM groups g
+		WHERE g.name = 'default'
+		RETURNING `+userCols,
+		strings.ToLower(strings.TrimSpace(email)), name, h))
+	return u, conflict(err)
+}
+
+// MarkGoogleLinked records that an account has confirmed its Google link (password
+// verified once); subsequent Google sign-ins to it skip the password.
+func (s *Store) MarkGoogleLinked(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET google_linked = true, updated_at = now() WHERE id = $1`, id)
+	return err
 }
 
 func (s *Store) CountUsers(ctx context.Context) (n int, err error) {
@@ -159,8 +186,9 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UserUpdate) (*User
 			role     = COALESCE($3::user_role, role),
 			group_id = COALESCE($4::uuid, group_id),
 			disabled = COALESCE($5, disabled),
+			pending = COALESCE($8, pending),
 			extra_models = COALESCE($6::text[], extra_models),
 			password_hash = COALESCE($7, password_hash),
 			updated_at = now()
-		WHERE id=$1 RETURNING `+userCols, id, in.Name, in.Role, in.GroupID, in.Disabled, in.ExtraModels, pw))
+		WHERE id=$1 RETURNING `+userCols, id, in.Name, in.Role, in.GroupID, in.Disabled, in.ExtraModels, pw, in.Pending))
 }

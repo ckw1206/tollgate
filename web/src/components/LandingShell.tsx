@@ -13,7 +13,7 @@ export const DEFAULT_HEADLINE = 'One gateway for every model your team uses'
 export const DEFAULT_TAGLINE = 'Keys, budgets and rate limits in front of OpenAI, Anthropic and Google — self-hosted, and it speaks the OpenAI API.'
 const REPO = 'https://github.com/ckw1206/tollgate'
 const ROUTES = ['OpenAI-compatible', 'Anthropic', 'Google Gemini', 'Vertex AI']
-const FALLBACK: LandingInfo = { server_name: 'Tollgate', server_icon: '', landing_headline: '', landing_tagline: '', version: '', commit: '' }
+const FALLBACK: LandingInfo = { server_name: 'Tollgate', server_icon: '', landing_headline: '', landing_tagline: '', version: '', commit: '', google: false }
 
 // useLanding loads GET /auth/landing. `fresh` bypasses the 60s cache (Settings → Preview).
 export function useLanding(fresh = false) {
