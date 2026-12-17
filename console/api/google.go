@@ -139,10 +139,15 @@ func (s *Server) linkConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.Store.GetUser(r.Context(), userID)
 	if err != nil {
-		notFound(w)
+		storeErr(w, err) // ErrNotFound -> 404; genuine DB failures -> 500 (logged); fail closed
 		return
 	}
 	ip := auth.ClientIP(r, s.TrustedProxies)
+	if u.Disabled { // a disabled account must not confirm a link, same as password login
+		s.Cache.RecordLoginFailure(r.Context(), ip, u.Email)
+		api.WriteError(w, 401, "authentication_error", "invalid_credentials", "invalid email or password")
+		return
+	}
 	if blocked, err := s.Cache.LoginBlocked(r.Context(), ip, u.Email); err != nil || blocked {
 		if err != nil {
 			slog.Error("link throttle", "err", err)

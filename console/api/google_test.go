@@ -39,8 +39,8 @@ func stubGoogle(t *testing.T, userinfo string) *httptest.Server {
 
 // googleTenv is a CSRF-wrapped console server with Google configured (or not,
 // when google is false), pointing the OAuth endpoints at a stub. It returns the
-// handler, store, and cache.
-func googleTenv(t *testing.T, userinfo string, google bool) (http.Handler, *repo.Store, *cache.Cache) {
+// handler, store, cache, and the miniredis handle (for TTL/expiry assertions).
+func googleTenv(t *testing.T, userinfo string, google bool) (http.Handler, *repo.Store, *cache.Cache, *miniredis.Miniredis) {
 	t.Helper()
 	srv := stubGoogle(t, userinfo)
 	oldAuth, oldToken, oldUI := googleAuthURL, googleTokenURL, googleUserinfoURL
@@ -58,7 +58,7 @@ func googleTenv(t *testing.T, userinfo string, google bool) (http.Handler, *repo
 	}
 	mux := http.NewServeMux()
 	srvr.Register(mux)
-	return auth.CSRF(base, mux), s, c
+	return auth.CSRF(base, mux), s, c, mr
 }
 
 func mustGroup(t *testing.T, s *repo.Store) *repo.Group {
@@ -71,7 +71,7 @@ func mustGroup(t *testing.T, s *repo.Store) *repo.Group {
 }
 
 func TestGoogleStart(t *testing.T) {
-	h, _, c := googleTenv(t, `{}`, true)
+	h, _, c, _ := googleTenv(t, `{}`, true)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google", nil))
 	if w.Code != 302 {
@@ -106,7 +106,7 @@ func TestGoogleCallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, s, c := googleTenv(t, tc.userinfo, true)
+			h, s, c, _ := googleTenv(t, tc.userinfo, true)
 			ctx := context.Background()
 			if tc.existing != "" {
 				u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
@@ -156,7 +156,7 @@ func TestGoogleCallback(t *testing.T) {
 		})
 	}
 	t.Run("replay", func(t *testing.T) {
-		h, _, c := googleTenv(t, `{"email":"r@x.io","email_verified":true,"name":"R"}`, true)
+		h, _, c, _ := googleTenv(t, `{"email":"r@x.io","email_verified":true,"name":"R"}`, true)
 		ctx := context.Background()
 		if err := c.SetGoogleState(ctx, "once", time.Minute); err != nil {
 			t.Fatal(err)
@@ -172,7 +172,7 @@ func TestGoogleCallback(t *testing.T) {
 }
 
 func TestGoogleUnconfigured(t *testing.T) {
-	h, _, _ := googleTenv(t, `{}`, false)
+	h, _, _, _ := googleTenv(t, `{}`, false)
 	for _, path := range []string{"/auth/google", "/auth/google/callback?code=***&state=x"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
@@ -209,7 +209,7 @@ func TestLandingGoogleFlag(t *testing.T) {
 
 // callback: existing account that is NOT linked -> redirect to /link?token=*** no session
 func TestGoogleCallback_ExistingNotLinked(t *testing.T) {
-	h, s, c := googleTenv(t, `{"email":"member@x.io","email_verified":true,"name":"M"}`, true)
+	h, s, c, _ := googleTenv(t, `{"email":"member@x.io","email_verified":true,"name":"M"}`, true)
 	ctx := context.Background()
 	u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
 	_ = c.SetGoogleState(ctx, "st1", time.Minute)
@@ -231,7 +231,7 @@ func TestGoogleCallback_ExistingNotLinked(t *testing.T) {
 
 // callback: existing account that IS linked -> sign in directly, no /link redirect
 func TestGoogleCallback_AlreadyLinked(t *testing.T) {
-	h, s, c := googleTenv(t, `{"email":"member@x.io","email_verified":true,"name":"M"}`, true)
+	h, s, c, _ := googleTenv(t, `{"email":"member@x.io","email_verified":true,"name":"M"}`, true)
 	ctx := context.Background()
 	u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
 	if err := s.MarkGoogleLinked(ctx, u.ID); err != nil {
@@ -259,7 +259,7 @@ func TestLinkConfirm(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, s, c := googleTenv(t, `{}`, true)
+			h, s, c, _ := googleTenv(t, `{}`, true)
 			ctx := context.Background()
 			u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
 			if err := c.SetLinkToken(ctx, "tok", u.ID, time.Minute); err != nil {
@@ -282,6 +282,9 @@ func TestLinkConfirm(t *testing.T) {
 					t.Fatal("success must create a session")
 				}
 			} else {
+				if code := errCode(t, w); code != "invalid_credentials" {
+					t.Fatalf("wrong password: got error code %q want invalid_credentials", code)
+				}
 				if got.GoogleLinked {
 					t.Fatal("wrong password must not mark google_linked")
 				}
@@ -292,7 +295,7 @@ func TestLinkConfirm(t *testing.T) {
 		})
 	}
 	t.Run("token reuse after success", func(t *testing.T) {
-		h, s, c := googleTenv(t, `{}`, true)
+		h, s, c, _ := googleTenv(t, `{}`, true)
 		ctx := context.Background()
 		u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
 		_ = c.SetLinkToken(ctx, "tok", u.ID, time.Minute)
@@ -314,14 +317,15 @@ func TestLinkConfirm(t *testing.T) {
 		}
 	})
 	t.Run("expired token", func(t *testing.T) {
-		h, s, c := googleTenv(t, `{}`, true)
+		h, s, c, mr := googleTenv(t, `{}`, true)
 		ctx := context.Background()
 		u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
-		// miniredis has no wall-clock expiry; dropping the token reproduces the
-		// state an expired link token is in (a GetLinkToken miss), which the
-		// handler must reject.
-		_ = c.SetLinkToken(ctx, "tok", u.ID, time.Minute)
-		_ = c.DelLinkToken(ctx, "tok")
+		// Seed with a real TTL, then FastForward past it: miniredis expires the key
+		// on wall-clock, so the handler sees a genuinely expired token (not a missing one).
+		if err := c.SetLinkToken(ctx, "tok", u.ID, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		mr.FastForward(2 * time.Minute)
 		pw := "hunter22hunter22"
 		body, _ := json.Marshal(map[string]string{"token": "tok", "password": pw})
 		r := httptest.NewRequest("POST", "/auth/google/link", bytes.NewReader(body))
@@ -331,7 +335,66 @@ func TestLinkConfirm(t *testing.T) {
 		if w.Code == 200 {
 			t.Fatal("an expired token must not link")
 		}
-		_ = s
-		_ = c
+		if got, _ := s.GetUserByEmail(ctx, "member@x.io"); got.GoogleLinked {
+			t.Fatal("an expired token must not mark google_linked")
+		}
+	})
+	t.Run("wrong password feeds the login throttle", func(t *testing.T) {
+		h, s, c, _ := googleTenv(t, `{}`, true)
+		ctx := context.Background()
+		u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
+		if err := c.SetLinkToken(ctx, "tok", u.ID, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		// LoginMaxFailures wrong attempts must each 401 and feed the throttle…
+		for i := 0; i < cache.LoginMaxFailures; i++ {
+			body, _ := json.Marshal(map[string]string{"token": "tok", "password": "***"})
+			r := httptest.NewRequest("POST", "/auth/google/link", bytes.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 401 {
+				t.Fatalf("attempt %d: got %d want 401: %s", i, w.Code, w.Body)
+			}
+		}
+		// …so the next attempt is locked out with 429, even with the correct password.
+		body, _ := json.Marshal(map[string]string{"token": "tok", "password": "***"})
+		r := httptest.NewRequest("POST", "/auth/google/link", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 429 {
+			t.Fatalf("throttle not fed: got %d want 429: %s", w.Code, w.Body)
+		}
+		if got, _ := s.GetUserByEmail(ctx, "member@x.io"); got.GoogleLinked {
+			t.Fatal("a throttled attempt must not mark google_linked")
+		}
+	})
+	t.Run("disabled account", func(t *testing.T) {
+		h, s, c, _ := googleTenv(t, `{}`, true)
+		ctx := context.Background()
+		u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
+		d := true
+		if _, err := s.UpdateUser(ctx, u.ID, repo.UserUpdate{Disabled: &d}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetLinkToken(ctx, "tok", u.ID, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		pw := "hunter22hunter22" // even the correct password must not link a disabled account
+		body, _ := json.Marshal(map[string]string{"token": "tok", "password": pw})
+		r := httptest.NewRequest("POST", "/auth/google/link", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Fatalf("disabled account: got %d want 401: %s", w.Code, w.Body)
+		}
+		if got, _ := s.GetUserByEmail(ctx, "member@x.io"); got.GoogleLinked {
+			t.Fatal("a disabled account must not be marked google_linked")
+		}
+		if len(w.Result().Cookies()) != 0 {
+			t.Fatal("a disabled account must not get a session")
+		}
 	})
 }

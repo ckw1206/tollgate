@@ -31,3 +31,20 @@ func TestLinkToken(t *testing.T) {
 		t.Fatal("missing token must report false")
 	}
 }
+
+// TestLinkToken_Expires pins that a link token carries a real TTL and actually
+// expires: miniredis expires keys on wall-clock via FastForward (see cache_test.go).
+func TestLinkToken_Expires(t *testing.T) {
+	c, mr := newTest(t)
+	ctx := context.Background()
+	if err := c.SetLinkToken(ctx, "tok-ttl", "user-1", 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if ttl := mr.TTL("link:tok:tok-ttl"); ttl <= 0 || ttl > 5*time.Minute {
+		t.Fatalf("token TTL = %v, want (0, 5m]", ttl)
+	}
+	mr.FastForward(5*time.Minute + time.Second)
+	if _, ok := c.GetLinkToken(ctx, "tok-ttl"); ok {
+		t.Fatal("token must be gone after its TTL elapses")
+	}
+}

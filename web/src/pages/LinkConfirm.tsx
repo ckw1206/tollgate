@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useState, type FormEvent } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { AuthShell, LandingField, useLanding } from '../components/LandingShell'
-import { Button, ErrorText } from '../components/ui'
+import { AuthShell, LandingButton, LandingField, useLanding } from '../components/LandingShell'
+import { ErrorText } from '../components/ui'
 
 // LinkConfirm serves /link: the Google callback landed here because the email matches an
 // existing local account. The account's password proves ownership before the link is made;
@@ -11,12 +11,18 @@ import { Button, ErrorText } from '../components/ui'
 export default function LinkConfirm() {
   const { refresh } = useAuth()
   const navigate = useNavigate()
+  const loc = useLocation()
   const landing = useLanding()
   const [params] = useSearchParams()
-  const token = params.get('token') ?? ''
+  // Read ?token= once, then strip it from the address bar so it isn't left in history.
+  const [token] = useState(() => params.get('token') ?? '')
   const [password, setPassword] = useState('')
   const [error, setError] = useState(token ? '' : 'This link is invalid — sign in with Google again to get a new one.')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (params.has('token')) navigate(loc.pathname, { replace: true, state: loc.state }) // history.replaceState under the hood
+  }, [params, navigate, loc.pathname, loc.state])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -28,6 +34,7 @@ export default function LinkConfirm() {
       navigate('/', { replace: true })
     } catch (err) {
       setError((err as Error).message) // server message verbatim, incl. the 429 lockout
+    } finally {
       setBusy(false)
     }
   }
@@ -43,7 +50,7 @@ export default function LinkConfirm() {
         </div>
         <LandingField label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         <ErrorText>{error}</ErrorText>
-        <Button type="submit" disabled={!token || busy}>{busy ? 'Linking…' : 'Link Google account'}</Button>
+        <LandingButton busy={busy || !token}>{busy ? 'Linking…' : 'Link Google account'}</LandingButton>
       </form>
     </AuthShell>
   )
