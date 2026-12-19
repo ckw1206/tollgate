@@ -183,11 +183,13 @@ func serve() error {
 	// presents a key-less principal to the same ChatAs path the keys use.
 	gateway := &api.Server{Store: store, Cache: c, Registry: reg, Record: rec.Record, Now: time.Now}
 	gateway.Register(mux)
+	console := web.Handler(web.Dist())
+	gateway.RegisterRootAliases(mux, console)
 	(&consoleapi.Server{Store: store, Cache: c, Vault: v, Reload: reload, BaseURL: cfg.BaseURL, TrustedProxies: cfg.TrustedProxies,
 		Version: version, Commit: commit, Setup: setup, Gateway: gateway, SpendRetentionDays: cfg.SpendRetentionDays,
 		GoogleClientID: cfg.GoogleClientID, GoogleClientSecret: cfg.GoogleClientSecret,
 		Sessions: &auth.Sessions{Cache: c, Store: store, Insecure: cfg.CookieInsecure, TTL: 24 * time.Hour}}).Register(mux)
-	mux.Handle("GET /", web.Handler(web.Dist())) // console SPA; API routes above take precedence
+	mux.Handle("GET /", console) // console SPA; API routes above take precedence
 
 	// No WriteTimeout: streams can run for minutes.
 	srv := &http.Server{Addr: cfg.Addr, Handler: auth.CSRF(cfg.BaseURL, mux), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}

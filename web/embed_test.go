@@ -36,6 +36,11 @@ func TestHandler(t *testing.T) {
 			t.Fatalf("%s must be the SPA: %q", p, w.Body)
 		}
 	}
+	for _, p := range []string{"/chat/completions", "/embeddings"} { // POST-only gateway aliases
+		if w := get(p); w.Code != 405 || w.Header().Get("Allow") != "POST" || strings.Contains(w.Body.String(), "<html>") {
+			t.Fatalf("GET %s: %d %q", p, w.Code, w.Body)
+		}
+	}
 	if w := get("/console/api/v1/nope"); w.Code != 404 || strings.Contains(w.Body.String(), "<html>") {
 		t.Fatalf("unknown API path served HTML: %d", w.Code)
 	}

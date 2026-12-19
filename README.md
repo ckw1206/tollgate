@@ -31,7 +31,7 @@ curl $BASE_URL/v1/chat/completions -H "Authorization: Bearer tg-..." -H 'Content
   -d '{"model":"<model name>","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Any OpenAI SDK works with `base_url=$BASE_URL/v1`.
+Any OpenAI SDK works with `base_url=$BASE_URL/v1`. Clients configured with the bare `$BASE_URL` work too: the gateway routes are also served without `/v1` (see below).
 
 ## API
 
@@ -40,6 +40,7 @@ Any OpenAI SDK works with `base_url=$BASE_URL/v1`.
 | `POST /v1/chat/completions` (streaming supported) | API key |
 | `POST /v1/embeddings` | API key |
 | `GET /v1/models` | API key |
+| `POST /chat/completions`, `POST /embeddings`, `GET /models` | API key; the same endpoints without `/v1`. `GET /models` serves the console page to a browser (no `Authorization` header, `Accept` includes `text/html`) |
 | `GET /health` | none |
 | `/auth/*`, `/console/api/v1/*` | session cookie |
 | everything else | the web console (single-page app) |
