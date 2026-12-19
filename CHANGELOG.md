@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/ckw1206/tollgate/compare/v0.6.0...v0.7.0) (2026-12-19)
+
+
+### Features
+
+* **auth:** Google sign-in, pending approval, and password-confirmed linking ([5df635e](https://github.com/ckw1206/tollgate/commit/5df635e78621511d5caa9ebcf20aee4372114965))
+
+
+### Dependencies
+
+* **deps:** bump the go group with 2 updates ([f3b80e9](https://github.com/ckw1206/tollgate/commit/f3b80e9810bbf130143583e814872f67edcb5432))
+* **deps:** bump the npm group in /web with 3 updates ([c9d7328](https://github.com/ckw1206/tollgate/commit/c9d732810af854654dcf19c15f99544151bc1912))
+
 ## [0.6.0](https://github.com/ckw1206/tollgate/compare/v0.5.0...v0.6.0) (2026-12-10)
 
 
