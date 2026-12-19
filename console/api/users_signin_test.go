@@ -2,6 +2,7 @@ package consoleapi
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -73,7 +74,18 @@ func TestUsers_SignInMethodAndUnlink(t *testing.T) {
 	}
 	// The audit log records the change.
 	entries, _, _ := e.store.ListAudit(ctx, repo.AuditFilter{Action: "user.update", Limit: 50})
-	if len(entries) < 2 {
-		t.Fatalf("audit entries: %d", len(entries))
+	var audited bool
+	for _, en := range entries {
+		var d struct {
+			Before, After struct {
+				GoogleLinked bool `json:"google_linked"`
+			}
+		}
+		if en.ResourceID == member.ID && json.Unmarshal(en.Details, &d) == nil && d.Before.GoogleLinked && !d.After.GoogleLinked {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatalf("no user.update audit entry records the unlink: %d entries", len(entries))
 	}
 }

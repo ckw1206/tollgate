@@ -47,13 +47,15 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
     }
   }
 
-  // Unlink is its own PUT, not part of Save. A Google-only account needs a password
-  // first (the server refuses otherwise), so the one typed above is sent along.
-  const canUnlink = user.has_password || password.length >= 12
+  // Unlink is its own PUT, not part of Save. Only a Google-only account sends the
+  // password typed above (the server refuses to unlink it otherwise); an account that
+  // has one keeps it.
+  const sendsPassword = !user.has_password
+  const canUnlink = !sendsPassword || password.length >= 12
   const unlink = async () => {
     setError('')
     try {
-      await api(`/console/api/v1/users/${user.id}`, { method: 'PUT', body: password ? { google_linked: false, password } : { google_linked: false } })
+      await api(`/console/api/v1/users/${user.id}`, { method: 'PUT', body: sendsPassword ? { google_linked: false, password } : { google_linked: false } })
       onSaved()
     } catch (err) {
       setError((err as Error).message)
@@ -139,7 +141,7 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
       {unlinking && (
         <ConfirmDialog
           title={`Unlink Google from "${user.email}"?`}
-          body="Their next Google sign-in asks for the account password before linking again. Sessions already signed in stay until they expire; disable the account to end them now."
+          body={`${sendsPassword ? 'The new password you entered is set, and their' : 'Their'} next Google sign-in asks for the account password before linking again. Other unsaved changes in this dialog are discarded. Sessions already signed in stay until they expire; disable the account to end them now.`}
           confirm="Unlink"
           onConfirm={unlink}
           onClose={() => setUnlinking(false)}

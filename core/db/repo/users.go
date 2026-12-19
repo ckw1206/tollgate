@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,9 +62,17 @@ func hashPassword(pw string) (string, error) {
 	return string(h), err
 }
 
+// noPasswordHash is compared against for accounts with no password, so a failed login
+// takes as long for them as for any other account (no timing tell for Google-only ones).
+var noPasswordHash = sync.OnceValue(func() []byte {
+	h, _ := bcrypt.GenerateFromPassword([]byte(RandomToken(32)), PasswordCost)
+	return h
+})
+
 // CheckPassword is false for an account with no password (empty hash), whatever pw is.
 func CheckPassword(u *User, pw string) bool {
 	if u.PasswordHash == "" {
+		bcrypt.CompareHashAndPassword(noPasswordHash(), []byte(pw))
 		return false
 	}
 	return bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(pw)) == nil
