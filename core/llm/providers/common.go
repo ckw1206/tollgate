@@ -22,10 +22,13 @@ func readCapped(r io.Reader) ([]byte, error) {
 		// A read error names the upstream address: log it, give callers only the
 		// generic transport message (504 on a deadline).
 		slog.Warn("upstream body read failed", "err", err)
-		return nil, llm.TransportError(err)
+		ue := llm.TransportError(err)
+		ue.Generated, ue.BodyBytes = true, int64(len(b))
+		return nil, ue
 	}
 	if len(b) > maxUpstreamBody {
-		return nil, &llm.UpstreamError{Status: http.StatusBadGateway, Message: "upstream response too large"}
+		return nil, &llm.UpstreamError{Status: http.StatusBadGateway, Message: "upstream response too large",
+			Generated: true, BodyBytes: int64(len(b))}
 	}
 	return b, nil
 }

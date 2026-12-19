@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -68,7 +69,7 @@ func (s *Server) ChatAs(w http.ResponseWriter, r *http.Request, info *repo.AuthI
 	defer cancel()
 
 	var u llm.Usage
-	estimated := false // usage partly estimated: the stream was cut before its final usage report
+	estimated := false // usage partly estimated: the upstream's usage report was lost
 	if req.Stream {
 		u, estimated, err = s.stream(w, r, upCtx, m, p, req)
 	} else {
@@ -79,6 +80,8 @@ func (s *Server) ChatAs(w http.ResponseWriter, r *http.Request, info *repo.AuthI
 			w.Header().Set("X-Tollgate-Cost", llm.FormatUSD(llm.Cost(u, m.Prices)))
 			w.WriteHeader(200)
 			w.Write(res.Body)
+		} else if ue, ok := lostBody(err); ok && !m.Prices.Free() {
+			u, estimated = llm.EstimateLostChat(req, m, ue.BodyBytes), true
 		}
 	}
 	if errors.Is(err, llm.ErrBadRequest) {
@@ -88,8 +91,11 @@ func (s *Server) ChatAs(w http.ResponseWriter, r *http.Request, info *repo.AuthI
 		return // never reached upstream; nothing to bill. The deferred release frees the estimate.
 	}
 	fill(&rec, u, m, s.Now().Sub(start))
+	if err == nil && estimated {
+		rec.ErrorMessage = estimatedNote // a success whose usage report never came
+	}
 	if err != nil {
-		rec.Status, rec.ErrorMessage = "error", err.Error()
+		rec.Status, rec.ErrorMessage = "error", upstreamErrMessage(err)
 		if estimated {
 			rec.ErrorMessage += " (" + estimatedNote + ")"
 		}
@@ -119,7 +125,34 @@ func (s *Server) ChatAs(w http.ResponseWriter, r *http.Request, info *repo.AuthI
 var errClientGone = errors.New("client disconnected mid-stream")
 
 // estimatedNote marks a spend log whose usage was partly estimated.
-const estimatedNote = "usage estimated: stream ended before the final usage report"
+const estimatedNote = "usage estimated: the upstream's usage report was lost"
+
+// lostBody reports an upstream that accepted the request (2xx) but whose
+// response body was lost: the provider may bill it, so a priced request is
+// billed an estimate rather than $0.
+func lostBody(err error) (*llm.UpstreamError, bool) {
+	var ue *llm.UpstreamError
+	if errors.As(err, &ue) && ue.Generated {
+		return ue, true
+	}
+	return nil, false
+}
+
+// upstreamErrMessage is what an API client and the spend record (readable in
+// the console) see for a failed upstream call. UpstreamError messages are
+// already generic; any other error (a malformed api_base, an unexpected
+// provider failure) can name internal hosts, so it is logged, not shown.
+func upstreamErrMessage(err error) string {
+	var ue *llm.UpstreamError
+	switch {
+	case errors.As(err, &ue):
+		return ue.Error()
+	case errors.Is(err, errClientGone):
+		return err.Error()
+	}
+	slog.Warn("upstream call failed", "err", err)
+	return "upstream request failed"
+}
 
 // stream proxies SSE. If the client goes away, it stops writing; for a priced
 // model the provider drains upstream (upCtx is detached from the client) so
@@ -128,15 +161,18 @@ const estimatedNote = "usage estimated: stream ended before the final usage repo
 // A priced stream that ends in an error after output arrived (the upstream
 // deadline, a dropped connection, an upstream error event) never got its final
 // usage report: OpenAI-compatible upstreams send all usage last, Anthropic the
-// output count. That usage is raised to an estimate of what did arrive, so a
-// cut stream is never billed at zero; estimated reports when that happened.
+// output count (message_start's is a placeholder). Usage that isn't Final is
+// raised to an estimate of what did arrive, so a cut stream is never billed
+// at (near) zero; estimated reports when that happened.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, upCtx context.Context, m *llm.Model, p llm.Provider, req *llm.ChatRequest) (u llm.Usage, estimated bool, err error) {
 	sw := &streamWriter{w: w}
 	stop := sw.keepalive(s.keepalive())
 	defer stop() // a provider panic: net/http tears down the conn the goroutine writes to
 	u, err = p.ChatStream(upCtx, m, req, sw.write)
 	stop()
-	if err != nil && !m.Prices.Free() && sw.outChunks > 0 {
+	// Also on a clean end: some OpenAI-compatible servers ignore include_usage
+	// and finish without a usage report, which would otherwise bill $0 output.
+	if !m.Prices.Free() && sw.outChunks > 0 {
 		u, estimated = cutStreamUsage(u, req, sw.outTokens())
 	}
 	if sw.gone {
@@ -144,7 +180,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, upCtx context.Co
 	}
 	if err != nil {
 		if sw.started {
-			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": err.Error(), "type": "api_error", "code": "upstream_error"}})
+			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": upstreamErrMessage(err), "type": "api_error", "code": "upstream_error"}})
 			sw.write(b)
 		}
 		return u, estimated, err
@@ -152,21 +188,24 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, upCtx context.Co
 	sw.start()
 	io.WriteString(w, "data: [DONE]\n\n")
 	sw.flush()
-	return u, false, nil
+	return u, estimated, nil
 }
 
-// cutStreamUsage fills in what a cut stream never reported: the input estimate
-// when no input was reported, and the output that arrived when no output count
-// was. A reported count is kept as is: OpenAI-compatible and Anthropic upstreams
-// send the output count only in their final report, and Gemini's running count
-// is real output, so a reported figure is never replaced by a byte-based guess.
-// Token counts only; the cost follows from them in integers (fill).
+// cutStreamUsage fills in what a cut stream's provider never reported. When the
+// provider's usage is Final with an output count, it is kept exactly.
+// Otherwise input gets the request estimate if none was reported, and output is
+// at least what arrived: Anthropic's message_start reports a placeholder output
+// of 1, and OpenAI-compatible upstreams report nothing until the end. Token
+// counts only; the cost follows from them in integers (fill).
 func cutStreamUsage(u llm.Usage, req *llm.ChatRequest, outTokens int64) (llm.Usage, bool) {
+	if u.Final && u.Output > 0 {
+		return u, false
+	}
 	changed := false
 	if u.Input+u.CacheRead+u.CacheWrite == 0 {
 		u.Input, changed = llm.EstimateInputTokens(req), true
 	}
-	if u.Output == 0 && outTokens > 0 {
+	if u.Output < outTokens {
 		u.Output, changed = outTokens, true
 	}
 	return u, changed
@@ -325,7 +364,7 @@ func writeUpstreamError(w http.ResponseWriter, err error) int {
 		WriteError(w, status, "api_error", "upstream_error", ue.Message)
 		return status
 	}
-	WriteError(w, 502, "api_error", "upstream_error", err.Error())
+	WriteError(w, 502, "api_error", "upstream_error", upstreamErrMessage(err))
 	return 502
 }
 

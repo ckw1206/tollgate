@@ -2,6 +2,7 @@ package consoleapi
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -125,6 +126,17 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "user.update", "users", id, before, after)
+	// Disabling, setting a password or unlinking Google ends the user's console
+	// sessions, so re-enabling later doesn't revive a stolen cookie. Revoking is
+	// idempotent and keyed on the request, not the change: a retried disable or
+	// unlink (the first committed, then the revoke failed) revokes again.
+	if (in.Disabled != nil && *in.Disabled) || newPassword || (in.GoogleLinked != nil && !*in.GoogleLinked) {
+		if err := s.Sessions.RevokeUser(r, after.ID); err != nil {
+			slog.Error("revoke sessions", "user", after.ID, "err", err)
+			api.WriteError(w, 500, "api_error", "internal", "user updated, but their sessions could not be ended; retry")
+			return
+		}
+	}
 	n, err := s.Store.CountKeysOutsideAccess(r.Context(), "", after.ID)
 	if err != nil {
 		storeErr(w, err)

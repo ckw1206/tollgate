@@ -242,12 +242,22 @@ func (g *Google) ChatStream(ctx context.Context, m *llm.Model, req *llm.ChatRequ
 	if err := emit(ch.Role()); err != nil {
 		return u, err
 	}
+	finished := false // a finishReason arrived
 	err = llm.ReadSSE(resp.Body, func(_, data string) error {
 		var r googleResp
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return fmt.Errorf("bad upstream chunk: %w", err)
 		}
-		u = r.usage()
+		if len(r.Candidates) > 0 && r.Candidates[0].FinishReason != "" {
+			finished = true
+		}
+		if ru := r.usage(); ru.Input+ru.CacheRead+ru.Output > 0 {
+			// Running counts; a chunk without usageMetadata must not reset them.
+			// They can lag the text, so they are Final only from the finishing
+			// chunk on (its own count, or a usage-only chunk after it).
+			u = ru
+			u.Final = ru.Output > 0 && finished
+		}
 		if t := r.text(); t != "" {
 			if err := emit(ch.Text(t)); err != nil {
 				return err

@@ -79,7 +79,7 @@ func TestOpenAI_Stream_InjectsAndStripsUsage(t *testing.T) {
 	if len(chunks) != 2 {
 		t.Fatalf("usage chunk should be stripped when client didn't ask: %v", chunks)
 	}
-	if u != (llm.Usage{Input: 5, Output: 2}) {
+	if u != (llm.Usage{Input: 5, Output: 2, Final: true}) {
 		t.Fatalf("usage %+v", u)
 	}
 }
@@ -131,7 +131,7 @@ func TestOpenAI_StreamFieldFollowsTheGatewayMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["stream"] != true || u != (llm.Usage{Input: 5, Output: 2}) {
+	if got["stream"] != true || u != (llm.Usage{Input: 5, Output: 2, Final: true}) {
 		t.Fatalf("stream request forwarded stream=%v, usage %+v", got["stream"], u)
 	}
 }

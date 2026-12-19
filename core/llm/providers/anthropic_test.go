@@ -88,7 +88,7 @@ func TestAnthropic_Stream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u != (llm.Usage{Input: 12, Output: 7}) {
+	if u != (llm.Usage{Input: 12, Output: 7, Final: true}) {
 		t.Fatalf("usage %+v", u)
 	}
 	all := strings.Join(chunks, "\n")

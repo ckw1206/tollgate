@@ -39,6 +39,16 @@ func (s *Sessions) Start(ctx context.Context, w http.ResponseWriter, userID stri
 	return nil
 }
 
+// RevokeUser ends userID's sessions, except the one r carries (an admin who
+// resets their own password stays signed in on this browser).
+func (s *Sessions) RevokeUser(r *http.Request, userID string) error {
+	keep := ""
+	if c, err := r.Cookie(CookieName); err == nil {
+		keep = repo.HashToken(c.Value)
+	}
+	return s.Cache.RevokeUserSessions(r.Context(), userID, keep)
+}
+
 func (s *Sessions) End(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil {
 		s.Cache.DelSession(r.Context(), repo.HashToken(c.Value))

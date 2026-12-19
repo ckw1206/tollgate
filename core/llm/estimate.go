@@ -11,6 +11,8 @@ package llm
 // and the overshoot is realized rather than refused because finish() records
 // the real cost. Spend accounting itself is always exact.
 
+import "encoding/json"
+
 // defaultOutputTokens is used when a request sets no max_tokens: the client has
 // made no commitment about output length, so the reservation assumes a typical
 // completion rather than the worst case.
@@ -90,6 +92,40 @@ func Estimate(req *ChatRequest, m *Model) (costNanos, tokens int64) {
 	out := EstimateOutputTokens(req, m)
 	u := Usage{Input: in, Output: out}
 	return Cost(u, m.Prices), u.Tokens()
+}
+
+// EstimateLostChat is the usage billed for a priced chat whose upstream
+// accepted the request but whose response body was lost (over the read cap,
+// or the read failed), so no usage report arrived. With max_tokens set, output
+// is max_tokens per choice: the most the upstream could produce. Without it,
+// output is the default reservation per choice, or the body bytes that arrived
+// if that is more, capped at the context window per choice. n only multiplies
+// for OpenAI-compatible models: the other providers don't forward it.
+func EstimateLostChat(req *ChatRequest, m *Model, bodyBytes int64) Usage {
+	n := int64(1)
+	if m != nil && m.Provider == "openai" {
+		n = choices(req)
+	}
+	out := max(satMul(EstimateOutputTokens(req, m), n), nonNeg(bodyBytes)/4)
+	switch {
+	case req != nil && req.MaxTokens != nil && *req.MaxTokens > 0:
+		out = min(out, satMul(EstimateOutputTokens(req, m), n)) // the upstream enforces max_tokens
+	case m != nil && m.ContextWindow > 0:
+		out = min(out, satMul(m.ContextWindow, n))
+	}
+	return Usage{Input: EstimateInputTokens(req), Output: out}
+}
+
+// choices is the request's n (OpenAI's number of completions), 1 to 128.
+func choices(req *ChatRequest) int64 {
+	if req == nil {
+		return 1
+	}
+	var n int64
+	if json.Unmarshal(req.Raw["n"], &n) != nil || n < 1 {
+		return 1
+	}
+	return min(n, 128)
 }
 
 // EstimateEmbedding is the reservation for an embeddings request: embeddings

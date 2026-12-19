@@ -41,3 +41,15 @@ func Permissions(role string) []Permission { return roles[role] }
 func Has(role string, p Permission) bool { return slices.Contains(roles[role], p) }
 
 func ValidRole(role string) bool { _, ok := roles[role]; return ok }
+
+// RolesWith lists the roles that hold p, sorted.
+func RolesWith(p Permission) []string {
+	var out []string
+	for r, ps := range roles {
+		if slices.Contains(ps, p) {
+			out = append(out, r)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

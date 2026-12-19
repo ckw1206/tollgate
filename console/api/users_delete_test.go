@@ -67,8 +67,9 @@ func TestUsers_Delete(t *testing.T) {
 	}
 }
 
-// Disable and enable from the list are PUT disabled:true/false; a disabled user's
-// session stops working and re-enabling restores access.
+// Disable and enable from the list are PUT disabled:true/false. Disabling ends
+// the user's sessions: re-enabling restores the account, not an old cookie
+// (which may be the stolen one the admin was reacting to).
 func TestUsers_DisableEnable(t *testing.T) {
 	e := newTenv(t)
 	if w := e.as("member@x.io", "GET", "/auth/me", nil); w.Code != 200 {
@@ -83,8 +84,12 @@ func TestUsers_DisableEnable(t *testing.T) {
 	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+e.member.ID, map[string]any{"disabled": false}); w.Code != 200 {
 		t.Fatalf("enable: %d %s", w.Code, w.Body)
 	}
+	if w := e.as("member@x.io", "GET", "/auth/me", nil); w.Code != 401 {
+		t.Fatalf("old session after enable: %d, want 401", w.Code)
+	}
+	delete(e.cookies, "member@x.io") // sign in again
 	if w := e.as("member@x.io", "GET", "/auth/me", nil); w.Code != 200 {
-		t.Fatalf("me after enable: %d", w.Code)
+		t.Fatalf("me after a fresh sign-in: %d", w.Code)
 	}
 	if w := e.as("viewer@x.io", "PUT", "/console/api/v1/users/"+e.member.ID, map[string]any{"disabled": true}); w.Code != 403 {
 		t.Fatalf("viewer disable: %d", w.Code)

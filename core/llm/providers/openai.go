@@ -51,8 +51,11 @@ func chatBody(raw map[string]json.RawMessage, upstreamModel string, stream bool)
 	out := body(raw, upstreamModel)
 	out["stream"], _ = json.Marshal(stream)
 	if stream {
-		so := map[string]any{}
+		var so map[string]any
 		json.Unmarshal(out["stream_options"], &so)
+		if so == nil { // absent, null or not an object
+			so = map[string]any{}
+		}
 		so["include_usage"] = true
 		out["stream_options"], _ = json.Marshal(so)
 	} else {
@@ -108,6 +111,7 @@ func (p *OpenAI) ChatStream(ctx context.Context, m *llm.Model, req *llm.ChatRequ
 		}
 		if len(c.Usage) > 0 && string(c.Usage) != "null" {
 			u = usageFromOpenAI(c.Usage)
+			u.Final = true
 			if len(c.Choices) == 0 && !req.IncludeUsage {
 				return nil // we injected include_usage; the client didn't ask for this chunk
 			}
