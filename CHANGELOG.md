@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.0](https://github.com/ckw1206/tollgate/compare/v0.8.0...v0.9.0) (2026-12-19)
+
+
+### Features
+
+* **api:** serve the gateway routes without the /v1 prefix too ([5dc8482](https://github.com/ckw1206/tollgate/commit/5dc8482976d6023e1e1324e785632e9afd148636))
+* **console:** clearer dashboard, Top models opens on Trend + Tokens ([924c7ce](https://github.com/ckw1206/tollgate/commit/924c7cec0b4519120092f79c9384984871eccdbc))
+* **users:** enable/disable users, delete pending sign-ups ([#79](https://github.com/ckw1206/tollgate/issues/79)) ([3e6348e](https://github.com/ckw1206/tollgate/commit/3e6348ef9696a06d0ef81f901521517886e3fbeb))
+
+
+### Fixes
+
+* **api:** bound max_tokens and make reservation math overflow-safe ([#81](https://github.com/ckw1206/tollgate/issues/81)) ([271e227](https://github.com/ckw1206/tollgate/commit/271e227b8e129a13315d0ce8ec589c3a53ad53d9))
+* exact billing for cut and lost responses, session and invite revocation ([#84](https://github.com/ckw1206/tollgate/issues/84)) ([3dd3830](https://github.com/ckw1206/tollgate/commit/3dd383079a063da23df8c813d1eca90c817458c0))
+* harden sign-in throttle, request parsing and stream billing ([#83](https://github.com/ckw1206/tollgate/issues/83)) ([da2f287](https://github.com/ckw1206/tollgate/commit/da2f28792b440bb88ebb2f21b013bf0ae3172247))
+* **security:** generic upstream errors, Google sign-in PKCE and setup guard ([#82](https://github.com/ckw1206/tollgate/issues/82)) ([9929d02](https://github.com/ckw1206/tollgate/commit/9929d020ba1445352b80502d03f05ef713176831))
+
 ## [0.8.0](https://github.com/ckw1206/tollgate/compare/v0.7.0...v0.8.0) (2026-12-19)
 
 
