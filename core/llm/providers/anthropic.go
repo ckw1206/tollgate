@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -116,7 +115,10 @@ func (p *Anthropic) Chat(ctx context.Context, m *llm.Model, req *llm.ChatRequest
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readCapped(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	var r struct {
 		Content []struct {
 			Type, Text string

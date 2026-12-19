@@ -97,6 +97,59 @@ func TestOpenAI_Stream_KeepsUsageWhenClientAsked(t *testing.T) {
 	}
 }
 
+// "stream" sent upstream must be the mode the gateway runs, whatever the raw
+// body says: a streamed reply read as one JSON body would be billed at zero.
+func TestOpenAI_StreamFieldFollowsTheGatewayMode(t *testing.T) {
+	var got map[string]any
+	srv := upstream(t, func(w http.ResponseWriter, body map[string]any) {
+		got = body
+		if body["stream"] == true {
+			io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")
+			return
+		}
+		io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}`)
+	})
+	// A raw body that disagrees with the parsed mode, as a case-variant key once
+	// produced: the parser now refuses those, and the provider must not trust Raw.
+	req := chatReq(t, `{"model":"fast","messages":[{"role":"user","content":"hi"}]}`)
+	req.Raw["stream"] = json.RawMessage(`true`)
+	req.Raw["stream_options"] = json.RawMessage(`{"include_usage":true}`)
+	res, err := (&OpenAI{HTTP: srv.Client()}).Chat(context.Background(), model(srv.URL), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["stream"] != false || got["stream_options"] != nil {
+		t.Fatalf("non-stream request forwarded stream=%v stream_options=%v", got["stream"], got["stream_options"])
+	}
+	if res.Usage != (llm.Usage{Input: 5, Output: 2}) {
+		t.Fatalf("usage %+v", res.Usage)
+	}
+
+	req = chatReq(t, `{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	req.Raw["stream"] = json.RawMessage(`false`)
+	u, err := (&OpenAI{HTTP: srv.Client()}).ChatStream(context.Background(), model(srv.URL), req, func([]byte) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["stream"] != true || u != (llm.Usage{Input: 5, Output: 2}) {
+		t.Fatalf("stream request forwarded stream=%v, usage %+v", got["stream"], u)
+	}
+}
+
+func TestOpenAI_Chat_CapsTheResponseBody(t *testing.T) {
+	old := maxUpstreamBody
+	maxUpstreamBody = 1 << 10
+	t.Cleanup(func() { maxUpstreamBody = old })
+	srv := upstream(t, func(w http.ResponseWriter, _ map[string]any) {
+		io.WriteString(w, `{"choices":[],"pad":"`+strings.Repeat("x", 4<<10)+`"}`)
+	})
+	_, err := (&OpenAI{HTTP: srv.Client()}).Chat(context.Background(), model(srv.URL), chatReq(t, `{"model":"fast","messages":[{"role":"user","content":"hi"}]}`))
+	var ue *llm.UpstreamError
+	if !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || !strings.Contains(ue.Message, "too large") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestOpenAI_UpstreamErrorGarbageBody(t *testing.T) {
 	srv := upstream(t, func(w http.ResponseWriter, _ map[string]any) {
 		w.WriteHeader(503)

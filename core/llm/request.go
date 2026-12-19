@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 type Part struct {
@@ -52,6 +53,9 @@ func ParseChatRequest(body []byte) (*ChatRequest, error) {
 	r := &ChatRequest{}
 	if err := json.Unmarshal(body, &r.Raw); err != nil {
 		return nil, fmt.Errorf("invalid JSON body: %w", err)
+	}
+	if err := rejectCaseVariantKeys(r.Raw); err != nil {
+		return nil, err
 	}
 	var w struct {
 		Model         string `json:"model"`
@@ -132,6 +136,88 @@ func ParseChatRequest(body []byte) (*ChatRequest, error) {
 		r.Messages = append(r.Messages, msg)
 	}
 	return r, nil
+}
+
+// The struct decode below matches keys case-insensitively (last key wins),
+// while Raw is forwarded verbatim, so a case variant of a field the gateway
+// reads (say "Stream" next to "stream", or "Content" inside a message) would
+// make the gateway and the upstream disagree about what was asked. These are
+// the fields the gateway reads, per object.
+var (
+	parsedFields = []string{"model", "stream", "stream_options", "messages", "max_tokens",
+		"max_completion_tokens", "temperature", "top_p", "stop", "tools", "functions"}
+	streamOptionFields = []string{"include_usage"}
+	messageFields      = []string{"role", "content", "tool_calls"}
+	partFields         = []string{"type", "text", "image_url"}
+	imageURLFields     = []string{"url"}
+)
+
+// rejectCaseVariantKeys refuses any key that case-folds onto a parsed field
+// without being its exact name, at the top level and in every nested object
+// the gateway reads. Shapes it doesn't recognize are left to the decode.
+func rejectCaseVariantKeys(raw map[string]json.RawMessage) error {
+	if err := caseVariant("", raw, parsedFields); err != nil {
+		return err
+	}
+	if err := caseVariantIn("stream_options", raw["stream_options"], streamOptionFields); err != nil {
+		return err
+	}
+	var msgs []json.RawMessage
+	if json.Unmarshal(raw["messages"], &msgs) != nil {
+		return nil
+	}
+	for i, mb := range msgs {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(mb, &m) != nil {
+			continue
+		}
+		at := fmt.Sprintf("messages[%d]", i)
+		if err := caseVariant(at, m, messageFields); err != nil {
+			return err
+		}
+		var parts []json.RawMessage
+		if json.Unmarshal(m["content"], &parts) != nil {
+			continue
+		}
+		for j, pb := range parts {
+			var p map[string]json.RawMessage
+			if json.Unmarshal(pb, &p) != nil {
+				continue
+			}
+			pat := fmt.Sprintf("%s.content[%d]", at, j)
+			if err := caseVariant(pat, p, partFields); err != nil {
+				return err
+			}
+			if err := caseVariantIn(pat+".image_url", p["image_url"], imageURLFields); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// caseVariantIn is caseVariant for a nested object given as raw JSON; anything
+// that isn't an object is skipped.
+func caseVariantIn(at string, b json.RawMessage, fields []string) error {
+	var obj map[string]json.RawMessage
+	if len(b) == 0 || json.Unmarshal(b, &obj) != nil {
+		return nil
+	}
+	return caseVariant(at, obj, fields)
+}
+
+func caseVariant(at string, obj map[string]json.RawMessage, fields []string) error {
+	for k := range obj {
+		for _, f := range fields {
+			if k != f && strings.EqualFold(k, f) {
+				if at != "" {
+					return fmt.Errorf("unknown field %q in %s (did you mean %q?)", k, at, f)
+				}
+				return fmt.Errorf("unknown field %q (did you mean %q?)", k, f)
+			}
+		}
+	}
+	return nil
 }
 
 // SystemText joins all system/developer message text, for providers with a separate system field.

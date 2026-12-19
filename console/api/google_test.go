@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -323,6 +324,50 @@ func TestGoogleCallback_AlreadyLinked(t *testing.T) {
 	}
 	if sessionCookie(w) == nil {
 		t.Fatal("linked account must get a session")
+	}
+}
+
+// link confirmation shares the sign-in throttle and reserves before the bcrypt
+// compare: a parallel burst of wrong passwords gets exactly the limit.
+func TestLinkConfirm_ParallelBurstGetsOnlyTheLimit(t *testing.T) {
+	h, s, c, _ := googleTenv(t, `{}`, true)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
+	if err := c.SetLinkToken(ctx, "tok", u.ID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	post := func(pw string) int {
+		body, _ := json.Marshal(map[string]string{"token": "tok", "password": pw})
+		r := httptest.NewRequest("POST", "/auth/google/link", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	const burst = 30
+	codes := make([]int, burst)
+	var wg sync.WaitGroup
+	for i := range burst {
+		wg.Add(1)
+		go func() { defer wg.Done(); codes[i] = post("wrong") }()
+	}
+	wg.Wait()
+	n401 := 0
+	for _, code := range codes {
+		if code == 401 {
+			n401++
+		} else if code != 429 {
+			t.Fatalf("unexpected status %d", code)
+		}
+	}
+	if n401 != cache.LoginMaxFailures {
+		t.Fatalf("burst of %d: %d passwords checked, want %d", burst, n401, cache.LoginMaxFailures)
+	}
+	if code := post("hunter22hunter22"); code != 429 {
+		t.Fatalf("locked account confirmed a link: %d", code)
+	}
+	if got, _ := s.GetUserByEmail(ctx, "member@x.io"); got.GoogleLinked {
+		t.Fatal("locked account was linked")
 	}
 }
 

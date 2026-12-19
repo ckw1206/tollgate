@@ -96,7 +96,7 @@ func createUser(ctx context.Context, q rowQuerier, email, name, password, role, 
 	u, err := scanUser(q.QueryRow(ctx, `
 		INSERT INTO users (email, name, password_hash, role, group_id)
 		VALUES ($1, $2, $3, $4, $5) RETURNING `+userCols,
-		strings.ToLower(strings.TrimSpace(email)), name, h, role, groupID))
+		NormalizeEmail(email), name, h, role, groupID))
 	return u, conflict(err)
 }
 
@@ -109,7 +109,7 @@ func (s *Store) CreatePendingUser(ctx context.Context, email, name string) (*Use
 		SELECT $1::text, $2::text, $3::text, 'member'::user_role, g.id, true, true FROM groups g
 		WHERE g.name = 'default'
 		RETURNING `+userCols,
-		strings.ToLower(strings.TrimSpace(email)), name, ""))
+		NormalizeEmail(email), name, ""))
 	return u, conflict(err)
 }
 
@@ -150,7 +150,7 @@ func (s *Store) BootstrapAdmin(ctx context.Context, email, name, password string
 		SELECT $1::text, $2::text, $3::text, 'admin'::user_role, g.id FROM groups g
 		WHERE g.name = 'default' AND NOT EXISTS (SELECT 1 FROM users)
 		RETURNING `+userCols,
-		strings.ToLower(strings.TrimSpace(email)), name, h))
+		NormalizeEmail(email), name, h))
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrAlreadySetUp
 	} else if err != nil {
@@ -163,8 +163,13 @@ func (s *Store) GetUser(ctx context.Context, id string) (*User, error) {
 	return scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE id=$1`, id))
 }
 
+// NormalizeEmail is the one canonical form of an email address: stored emails,
+// lookups and the sign-in throttle keys all use it, so a padded or re-cased
+// variant can never reach the same account under a different counter.
+func NormalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
+
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (*User, error) {
-	return scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE email=$1`, strings.ToLower(strings.TrimSpace(email))))
+	return scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE email=$1`, NormalizeEmail(email)))
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {

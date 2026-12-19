@@ -2,6 +2,9 @@ package cache
 
 import (
 	"context"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,24 +71,123 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+// failLogin reserves an attempt and leaves it standing, as a wrong password does.
+func failLogin(t *testing.T, c *Cache, ip, email string) {
+	t.Helper()
+	if ok, err := c.LoginAttempt(context.Background(), ip, email); err != nil || !ok {
+		t.Fatalf("attempt for %s/%q refused: ok=%v err=%v", ip, email, ok, err)
+	}
+}
+
+// loginBlocked reads the counters without reserving anything.
+func loginBlocked(mr *miniredis.Miniredis, ip, email string) bool {
+	for _, k := range []string{ipKey(ip), emailKey(email)} {
+		if v, _ := mr.Get(k); atoi(v) >= LoginMaxFailures {
+			return true
+		}
+	}
+	return false
+}
+
 func TestLoginThrottle_ByIPAndByEmail(t *testing.T) {
 	c, mr := newTest(t)
 	ctx := context.Background()
 	for i := 0; i < LoginMaxFailures; i++ {
-		c.RecordLoginFailure(ctx, "1.2.3.4", "victim@x.io")
+		failLogin(t, c, "1.2.3.4", "victim@x.io")
 	}
-	if b, _ := c.LoginBlocked(ctx, "9.9.9.9", "victim@x.io"); !b {
+	if ok, _ := c.LoginAttempt(ctx, "9.9.9.9", "victim@x.io"); ok {
 		t.Fatal("email lock must apply from any IP")
 	}
-	if b, _ := c.LoginBlocked(ctx, "1.2.3.4", "other@x.io"); !b {
+	if ok, _ := c.LoginAttempt(ctx, "1.2.3.4", "other@x.io"); ok {
 		t.Fatal("IP lock must apply to any email")
 	}
-	if b, _ := c.LoginBlocked(ctx, "9.9.9.9", "other@x.io"); b {
+	if loginBlocked(mr, "9.9.9.9", "other@x.io") {
+		t.Fatal("refused attempts must reserve nothing")
+	}
+	if ok, _ := c.LoginAttempt(ctx, "9.9.9.9", "other@x.io"); !ok {
 		t.Fatal("unrelated ip+email blocked")
 	}
+	if ttl := mr.TTL("loginfail:ip:1.2.3.4"); ttl <= 0 || ttl > LoginWindow {
+		t.Fatalf("ttl %v", ttl)
+	}
 	mr.FastForward(LoginWindow + time.Second)
-	if b, _ := c.LoginBlocked(ctx, "1.2.3.4", "victim@x.io"); b {
+	if ok, _ := c.LoginAttempt(ctx, "1.2.3.4", "victim@x.io"); !ok {
 		t.Fatal("lock should expire")
+	}
+}
+
+// A parallel burst must get exactly LoginMaxFailures attempts, not one per
+// request that passed a check before any failure was counted.
+func TestLoginThrottle_ConcurrentBurstGetsOnlyTheLimit(t *testing.T) {
+	c, mr := newTest(t)
+	ctx := context.Background()
+	const burst = 64
+	var allowed atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, err := c.LoginAttempt(ctx, "1.2.3.4", "victim@x.io"); err == nil && ok {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := allowed.Load(); n != LoginMaxFailures {
+		t.Fatalf("burst of %d got %d attempts, want %d", burst, n, LoginMaxFailures)
+	}
+	if !loginBlocked(mr, "5.5.5.5", "victim@x.io") {
+		t.Fatal("account not locked after the burst")
+	}
+}
+
+func TestLoginThrottle_SuccessClearsEmailAndRefundsIP(t *testing.T) {
+	c, mr := newTest(t)
+	ctx := context.Background()
+	for i := 0; i < LoginMaxFailures-1; i++ {
+		failLogin(t, c, "1.2.3.4", "victim@x.io")
+	}
+	failLogin(t, c, "1.2.3.4", "me@x.io") // the 10th attempt from this IP succeeds
+	if err := c.LoginSucceeded(ctx, "1.2.3.4", "me@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := mr.Get("loginfail:ip:1.2.3.4"); v != "9" {
+		t.Fatalf("ip counter %q: a success must not count against the IP", v)
+	}
+	if mr.Exists("loginfail:email:me@x.io") {
+		t.Fatal("success must clear the account counter")
+	}
+	if v, _ := mr.Get("loginfail:email:victim@x.io"); v != "9" {
+		t.Fatalf("another account's counter changed: %q", v)
+	}
+}
+
+// A counter left without a TTL (an INCR whose EXPIRE never ran) must not lock
+// the account forever: the next attempt gives it a window.
+func TestLoginThrottle_RepairsCounterWithoutTTL(t *testing.T) {
+	c, mr := newTest(t)
+	mr.Set("loginfail:email:victim@x.io", "3")
+	failLogin(t, c, "1.2.3.4", "victim@x.io")
+	if ttl := mr.TTL("loginfail:email:victim@x.io"); ttl <= 0 || ttl > LoginWindow {
+		t.Fatalf("ttl %v", ttl)
+	}
+}
+
+// Padded or re-cased variants of an email reach the same account (the user
+// lookup normalizes), so they must share that account's counter.
+func TestLoginThrottle_EmailVariantsShareOneCounter(t *testing.T) {
+	c, mr := newTest(t)
+	variants := []string{" victim@x.io", "victim@x.io\t", "VICTIM@x.io", "\nVictim@X.io ", "victim@x.io"}
+	for i := 0; i < LoginMaxFailures; i++ {
+		ip := "10.0.0." + strconv.Itoa(i) // a fresh IP each time: only the email counter can block
+		failLogin(t, c, ip, variants[i%len(variants)])
+	}
+	if !loginBlocked(mr, "9.9.9.9", "victim@x.io") {
+		t.Fatal("failures under padded/re-cased variants did not count toward the account")
+	}
+	if ok, _ := c.LoginAttempt(context.Background(), "9.9.9.9", "  Victim@X.IO  "); ok {
+		t.Fatal("a padded variant escaped the account lock")
 	}
 }
 
@@ -109,7 +211,7 @@ func TestSetupThrottle_ByIPOnlyAndSeparateFromLogin(t *testing.T) {
 	if ttl := mr.TTL("setupfail:ip:1.2.3.4"); ttl <= 0 || ttl > SetupWindow {
 		t.Fatalf("ttl %v", ttl)
 	}
-	if blocked, _ := c.LoginBlocked(ctx, "1.2.3.4", "victim@x.io"); blocked {
+	if loginBlocked(mr, "1.2.3.4", "victim@x.io") {
 		t.Fatal("setup failures leaked into the sign-in throttle")
 	}
 }

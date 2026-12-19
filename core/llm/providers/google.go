@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -208,7 +207,10 @@ func (g *Google) Chat(ctx context.Context, m *llm.Model, req *llm.ChatRequest) (
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readCapped(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	var r googleResp
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, &llm.UpstreamError{Status: http.StatusBadGateway, Message: "upstream returned non-JSON body"}

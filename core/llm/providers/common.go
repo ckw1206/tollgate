@@ -11,6 +11,25 @@ import (
 	"tollgate/core/llm"
 )
 
+// maxUpstreamBody caps a non-streaming upstream response read into memory.
+var maxUpstreamBody = 64 << 20 // a var only so tests can shrink it
+
+// readCapped reads a whole upstream response body, refusing one over
+// maxUpstreamBody instead of buffering whatever the upstream sends.
+func readCapped(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(maxUpstreamBody)+1))
+	if err != nil {
+		// A read error names the upstream address: log it, give callers only the
+		// generic transport message (504 on a deadline).
+		slog.Warn("upstream body read failed", "err", err)
+		return nil, llm.TransportError(err)
+	}
+	if len(b) > maxUpstreamBody {
+		return nil, &llm.UpstreamError{Status: http.StatusBadGateway, Message: "upstream response too large"}
+	}
+	return b, nil
+}
+
 func post(ctx context.Context, c *http.Client, url string, headers map[string]string, body []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {

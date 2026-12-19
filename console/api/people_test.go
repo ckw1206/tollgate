@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"tollgate/core/db/repo"
@@ -24,6 +25,68 @@ func TestLogin_FailsGenericallyAndThrottles(t *testing.T) {
 	}
 	if w := e.raw("", "POST", "/auth/login", map[string]string{"email": "ghost@x.io", "password": "x"}); w.Code != 429 && w.Code != 401 {
 		t.Fatalf("unknown user: %d", w.Code)
+	}
+}
+
+// Whitespace-padded and re-cased emails log in to the same account, so their
+// failures must count against that account's lockout.
+func TestLogin_PaddedEmailVariantsShareTheLockout(t *testing.T) {
+	e := newTenv(t)
+	variants := []string{" member@x.io", "member@x.io\t", "MEMBER@x.io", " Member@X.io\n"}
+	for i := 0; i < 10; i++ {
+		w := e.raw("", "POST", "/auth/login", map[string]string{"email": variants[i%len(variants)], "password": "wrong"})
+		if w.Code != 401 {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	e.redis.Del("loginfail:ip:192.0.2.1") // httptest's peer: only the per-account counter may block now
+	w := e.raw("", "POST", "/auth/login", map[string]string{"email": "member@x.io", "password": "hunter22hunter22"})
+	if w.Code != 429 {
+		t.Fatalf("padded variants bypassed the per-account lockout: %d %s", w.Code, w.Body)
+	}
+}
+
+// The attempt is reserved before the bcrypt compare, so a parallel burst of
+// wrong passwords gets exactly the limit, not one guess per request in flight.
+func TestLogin_ParallelBurstGetsOnlyTheLimit(t *testing.T) {
+	e := newTenv(t)
+	const burst = 30
+	codes := make([]int, burst)
+	var wg sync.WaitGroup
+	for i := range burst {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = e.raw("", "POST", "/auth/login", map[string]string{"email": "member@x.io", "password": "wrong"}).Code
+		}()
+	}
+	wg.Wait()
+	n401, n429 := 0, 0
+	for _, c := range codes {
+		switch c {
+		case 401:
+			n401++
+		case 429:
+			n429++
+		default:
+			t.Fatalf("unexpected status %d", c)
+		}
+	}
+	if n401 != 10 || n429 != burst-10 {
+		t.Fatalf("burst of %d: %d checked (401), %d refused (429); want 10 checked", burst, n401, n429)
+	}
+	if w := e.raw("", "POST", "/auth/login", map[string]string{"email": "member@x.io", "password": "hunter22hunter22"}); w.Code != 429 {
+		t.Fatalf("locked account accepted correct password: %d", w.Code)
+	}
+}
+
+// Successful sign-ins hand back their reservation: they never lock an IP out.
+func TestLogin_SuccessesDoNotCountAgainstTheIP(t *testing.T) {
+	e := newTenv(t)
+	for i := 0; i < 12; i++ {
+		if w := e.raw("", "POST", "/auth/login", map[string]string{"email": "member@x.io", "password": "hunter22hunter22"}); w.Code != 200 {
+			t.Fatalf("login %d: %d %s", i, w.Code, w.Body)
+		}
 	}
 }
 
