@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/ckw1206/tollgate/compare/v0.7.0...v0.8.0) (2026-12-19)
+
+
+### Features
+
+* **users:** show sign-in method and let admins unlink Google ([#77](https://github.com/ckw1206/tollgate/issues/77)) ([4940c6f](https://github.com/ckw1206/tollgate/commit/4940c6fad2dd5cde531d7db579b21f186c3832f0))
+
 ## [0.7.0](https://github.com/ckw1206/tollgate/compare/v0.6.0...v0.7.0) (2026-12-19)
 
 
