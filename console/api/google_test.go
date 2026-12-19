@@ -13,6 +13,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/oauth2"
 
 	"tollgate/console/auth"
 	"tollgate/core/cache"
@@ -20,11 +21,24 @@ import (
 	"tollgate/core/db/repo"
 )
 
+// gotVerifier receives the code_verifier the stub token endpoint last saw.
+var gotVerifier = make(chan string, 1)
+
 // stubGoogle serves the token and userinfo endpoints of a fake Google.
 func stubGoogle(t *testing.T, userinfo string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		// Like Google with a PKCE flow: no verifier, no token.
+		v := r.PostFormValue("code_verifier")
+		if v == "" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		select {
+		case gotVerifier <- v:
+		default:
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"access_token":"***","token_type":"Bearer","expires_in":3600}`))
 	})
@@ -41,6 +55,17 @@ func stubGoogle(t *testing.T, userinfo string) *httptest.Server {
 // when google is false), pointing the OAuth endpoints at a stub. It returns the
 // handler, store, cache, and the miniredis handle (for TTL/expiry assertions).
 func googleTenv(t *testing.T, userinfo string, google bool) (http.Handler, *repo.Store, *cache.Cache, *miniredis.Miniredis) {
+	t.Helper()
+	h, s, c, mr := googleTenvBeforeSetup(t, userinfo, google)
+	// Google sign-in is refused until first-run setup has created an admin.
+	if _, err := s.BootstrapAdmin(context.Background(), "admin@x.io", "Admin", "hunter22hunter22"); err != nil {
+		t.Fatal(err)
+	}
+	return h, s, c, mr
+}
+
+// googleTenvBeforeSetup is googleTenv with an empty users table (setup not done).
+func googleTenvBeforeSetup(t *testing.T, userinfo string, google bool) (http.Handler, *repo.Store, *cache.Cache, *miniredis.Miniredis) {
 	t.Helper()
 	srv := stubGoogle(t, userinfo)
 	oldAuth, oldToken, oldUI := googleAuthURL, googleTokenURL, googleUserinfoURL
@@ -67,6 +92,15 @@ func callbackReq(state string) *http.Request {
 	r := httptest.NewRequest("GET", "/auth/google/callback?code=***&state="+url.QueryEscape(state), nil)
 	r.AddCookie(&http.Cookie{Name: googleStateCookie, Value: state})
 	return r
+}
+
+func sessionCookie(w *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == auth.CookieName && c.Value != "" {
+			return c
+		}
+	}
+	return nil
 }
 
 func mustGroup(t *testing.T, s *repo.Store) *repo.Group {
@@ -99,11 +133,13 @@ func TestGoogleStart(t *testing.T) {
 	if !bound {
 		t.Fatal("state cookie not set")
 	}
-	// The state nonce must be stored, one-shot.
-	if !c.ConsumeGoogleState(context.Background(), vals.Get("state")) {
-		t.Fatal("state not stored")
+	// The state nonce must be stored, one-shot, with the PKCE verifier whose
+	// S256 challenge went to Google.
+	v, ok := c.ConsumeGoogleState(context.Background(), vals.Get("state"))
+	if !ok || vals.Get("code_challenge_method") != "S256" || vals.Get("code_challenge") != oauth2.S256ChallengeFromVerifier(v) {
+		t.Fatalf("state/PKCE: ok=%v params=%s", ok, q)
 	}
-	if c.ConsumeGoogleState(context.Background(), vals.Get("state")) {
+	if _, ok := c.ConsumeGoogleState(context.Background(), vals.Get("state")); ok {
 		t.Fatal("state must be consumed once")
 	}
 }
@@ -140,7 +176,7 @@ func TestGoogleCallback(t *testing.T) {
 				}
 			}
 			if tc.state != "nope" {
-				if err := c.SetGoogleState(ctx, tc.state, time.Minute); err != nil {
+				if err := c.SetGoogleState(ctx, tc.state, "verifier", time.Minute); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -151,7 +187,7 @@ func TestGoogleCallback(t *testing.T) {
 				if w.Code != 302 || w.Result().Header.Get("Location") != "/" {
 					t.Fatalf("got %d %v", w.Code, w.Result().Header)
 				}
-				if len(w.Result().Cookies()) == 0 {
+				if sessionCookie(w) == nil {
 					t.Fatal("no session cookie")
 				}
 			} else {
@@ -174,7 +210,7 @@ func TestGoogleCallback(t *testing.T) {
 	t.Run("replay", func(t *testing.T) {
 		h, _, c, _ := googleTenv(t, `{"email":"r@x.io","email_verified":true,"name":"R"}`, true)
 		ctx := context.Background()
-		if err := c.SetGoogleState(ctx, "once", time.Minute); err != nil {
+		if err := c.SetGoogleState(ctx, "once", "verifier", time.Minute); err != nil {
 			t.Fatal(err)
 		}
 		for i, want := range []string{"/", "/login?error=google"} {
@@ -194,7 +230,7 @@ func TestGoogleCallback_StateBoundToBrowser(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, s, c, _ := googleTenv(t, `{"email":"atk@x.io","email_verified":true,"name":"A"}`, true)
 			ctx := context.Background()
-			if err := c.SetGoogleState(ctx, "attacker-state", time.Minute); err != nil {
+			if err := c.SetGoogleState(ctx, "attacker-state", "verifier", time.Minute); err != nil {
 				t.Fatal(err)
 			}
 			r := httptest.NewRequest("GET", "/auth/google/callback?code=***&state=attacker-state", nil)
@@ -254,13 +290,13 @@ func TestGoogleCallback_ExistingNotLinked(t *testing.T) {
 	h, s, c, _ := googleTenv(t, `{"email":"member@x.io","email_verified":true,"name":"M"}`, true)
 	ctx := context.Background()
 	u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
-	_ = c.SetGoogleState(ctx, "st1", time.Minute)
+	_ = c.SetGoogleState(ctx, "st1", "verifier", time.Minute)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, callbackReq("st1"))
 	if w.Code != 302 || !strings.HasPrefix(w.Result().Header.Get("Location"), "/link?token=") {
 		t.Fatalf("got %d %v", w.Code, w.Result().Header)
 	}
-	if len(w.Result().Cookies()) != 0 {
+	if sessionCookie(w) != nil {
 		t.Fatal("must not create a session before the password is confirmed")
 	}
 	// the token maps to the user and is retrievable
@@ -279,13 +315,13 @@ func TestGoogleCallback_AlreadyLinked(t *testing.T) {
 	if err := s.MarkGoogleLinked(ctx, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	_ = c.SetGoogleState(ctx, "st2", time.Minute)
+	_ = c.SetGoogleState(ctx, "st2", "verifier", time.Minute)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, callbackReq("st2"))
 	if w.Code != 302 || w.Result().Header.Get("Location") != "/" {
 		t.Fatalf("got %d %v", w.Code, w.Result().Header)
 	}
-	if len(w.Result().Cookies()) == 0 {
+	if sessionCookie(w) == nil {
 		t.Fatal("linked account must get a session")
 	}
 }
@@ -439,4 +475,79 @@ func TestLinkConfirm(t *testing.T) {
 			t.Fatal("a disabled account must not get a session")
 		}
 	})
+}
+
+// End to end through the browser: start sets the state cookie and sends an S256
+// challenge; the callback presents the cookie, clears it, and redeems the code
+// with the matching verifier.
+func TestGoogleFlow_PKCEAndCookieCleared(t *testing.T) {
+	h, _, _, _ := googleTenv(t, `{"email":"pk@x.io","email_verified":true,"name":"P"}`, true)
+	select { // drain a verifier left by an earlier test
+	case <-gotVerifier:
+	default:
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google", nil))
+	loc, _ := url.Parse(w.Result().Header.Get("Location"))
+	state, challenge := loc.Query().Get("state"), loc.Query().Get("code_challenge")
+	var stateCookie *http.Cookie
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == googleStateCookie {
+			stateCookie = ck
+		}
+	}
+	if stateCookie == nil || stateCookie.Path != "/auth/google/callback" || stateCookie.MaxAge != 600 ||
+		stateCookie.SameSite != http.SameSiteLaxMode || !stateCookie.Secure {
+		t.Fatalf("state cookie: %+v", stateCookie)
+	}
+	r := httptest.NewRequest("GET", "/auth/google/callback?code=c&state="+url.QueryEscape(state), nil)
+	r.AddCookie(&http.Cookie{Name: googleStateCookie, Value: state})
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 302 || w.Result().Header.Get("Location") != "/" || sessionCookie(w) == nil {
+		t.Fatalf("got %d %v", w.Code, w.Result().Header)
+	}
+	select {
+	case v := <-gotVerifier:
+		if oauth2.S256ChallengeFromVerifier(v) != challenge {
+			t.Fatal("token exchange used a verifier that doesn't match the challenge")
+		}
+	default:
+		t.Fatal("token exchange sent no code_verifier")
+	}
+	var cleared bool
+	for _, ck := range w.Result().Cookies() {
+		cleared = cleared || (ck.Name == googleStateCookie && ck.MaxAge < 0 && ck.Path == "/auth/google/callback")
+	}
+	if !cleared {
+		t.Fatal("state cookie not cleared after the callback")
+	}
+}
+
+// Before first-run setup, Google sign-in must not create a (pending) user: that
+// would make setup's "no users yet" guard 409 forever. Start and callback both
+// refuse, and web setup still works afterwards.
+func TestGoogle_RefusedBeforeSetup(t *testing.T) {
+	h, s, c, _ := googleTenvBeforeSetup(t, `{"email":"early@x.io","email_verified":true,"name":"E"}`, true)
+	ctx := context.Background()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google", nil))
+	if w.Code != 302 || w.Result().Header.Get("Location") != "/login?error=google" {
+		t.Fatalf("start: got %d %v", w.Code, w.Result().Header)
+	}
+	// A callback with a valid state and cookie (a flow started before the guard) too.
+	if err := c.SetGoogleState(ctx, "early", "verifier", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, callbackReq("early"))
+	if w.Code != 302 || w.Result().Header.Get("Location") != "/login?error=google" || sessionCookie(w) != nil {
+		t.Fatalf("callback: got %d %v", w.Code, w.Result().Header)
+	}
+	if n, err := s.CountUsers(ctx); err != nil || n != 0 {
+		t.Fatalf("users=%d err=%v", n, err)
+	}
+	if _, err := s.BootstrapAdmin(ctx, "admin@x.io", "Admin", "hunter22hunter22"); err != nil {
+		t.Fatalf("setup blocked after an early Google sign-in: %v", err)
+	}
 }

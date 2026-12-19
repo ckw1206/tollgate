@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -69,7 +70,13 @@ func (g *Google) endpoint(ctx context.Context, m *llm.Model, stream bool) (strin
 		}
 		tok, err := g.TokenFor(ctx, m.Secret)
 		if err != nil {
-			return "", nil, &llm.UpstreamError{Status: http.StatusBadGateway, Message: err.Error()}
+			// May name the service account, its project or the token URL.
+			slog.Warn("vertex token fetch failed", "model", m.Name, "err", err)
+			ue := llm.TransportError(err)
+			if ue.Status == http.StatusBadGateway {
+				ue.Message = "upstream authentication failed"
+			}
+			return "", nil, ue
 		}
 		h["Authorization"] = "Bearer " + tok
 		return fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/google/models/%s:%s%s",
