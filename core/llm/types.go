@@ -8,6 +8,12 @@ import (
 
 type Usage struct {
 	Input, Output, CacheRead, CacheWrite int64
+	// Final: a stream's counts came from a usage report that reflects what was
+	// generated (OpenAI's usage chunk, Anthropic's message_delta, Gemini's
+	// usageMetadata). Anthropic's message_start carries a placeholder output
+	// count, so a stream cut before message_delta is not Final. A cut stream
+	// that isn't Final is billed on what arrived (see api.cutStreamUsage).
+	Final bool
 }
 
 // PromptTokens is what clients see as usage.prompt_tokens.
@@ -67,6 +73,11 @@ type UpstreamError struct {
 	Status  int
 	Message string
 	Detail  string
+	// Generated: the upstream accepted the request (2xx) and its body was lost
+	// (over the read cap, or the read failed). The provider may still bill the
+	// generation, so a priced request is billed an estimate, not $0.
+	Generated bool
+	BodyBytes int64 // with Generated: how much of the body arrived before it was lost
 }
 
 func (e *UpstreamError) Error() string { return fmt.Sprintf("upstream %d: %s", e.Status, e.Message) }

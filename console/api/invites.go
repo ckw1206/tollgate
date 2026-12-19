@@ -16,6 +16,20 @@ type inviteView struct {
 	Status string `json:"status"`
 }
 
+// inviteStatus is the invite's status, with one more rule than repo's: an
+// invite is only as good as its creator's access. One whose creator is
+// disabled, or no longer holds invites:write, reads as revoked and can't be
+// accepted (re-enabling or re-promoting the creator brings it back).
+func inviteStatus(i *repo.Invite) string {
+	if st := i.Status(); st != "active" {
+		return st
+	}
+	if i.CreatorDisabled || !rbac.Has(i.CreatorRole, rbac.InvitesWrite) {
+		return "revoked"
+	}
+	return "active"
+}
+
 func (s *Server) listInvites(w http.ResponseWriter, r *http.Request) {
 	invs, err := s.Store.ListInvites(r.Context())
 	if err != nil {
@@ -24,7 +38,7 @@ func (s *Server) listInvites(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]inviteView, len(invs))
 	for i := range invs {
-		out[i] = inviteView{invs[i], invs[i].Status()}
+		out[i] = inviteView{invs[i], inviteStatus(&invs[i])}
 	}
 	api.WriteJSON(w, 200, out)
 }
@@ -57,7 +71,7 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "invite.create", "invites", inv.ID, nil, inv)
-	api.WriteJSON(w, 201, map[string]any{"invite": inviteView{*inv, inv.Status()}, "url": s.BaseURL + "/invite/" + token})
+	api.WriteJSON(w, 201, map[string]any{"invite": inviteView{*inv, inviteStatus(inv)}, "url": s.BaseURL + "/invite/" + token})
 }
 
 func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +95,7 @@ func (s *Server) inviteInfo(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	api.WriteJSON(w, 200, map[string]any{"role": inv.Role, "group_name": g.Name, "email": inv.Email, "status": inv.Status()})
+	api.WriteJSON(w, 200, map[string]any{"role": inv.Role, "group_name": g.Name, "email": inv.Email, "status": inviteStatus(inv)})
 }
 
 func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +111,11 @@ func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "email and name are required")
 		return
 	}
-	u, err := s.Store.AcceptInvite(r.Context(), r.PathValue("token"), in.Email, in.Name, in.Password)
+	if inv, err := s.Store.GetInviteByToken(r.Context(), r.PathValue("token")); err == nil && inviteStatus(inv) != "active" {
+		api.WriteError(w, 410, "invalid_request_error", "invite_unusable", repo.ErrInviteUnusable.Error())
+		return
+	}
+	u, err := s.Store.AcceptInvite(r.Context(), r.PathValue("token"), in.Email, in.Name, in.Password, rbac.RolesWith(rbac.InvitesWrite))
 	switch {
 	case errors.Is(err, repo.ErrInviteUnusable):
 		api.WriteError(w, 410, "invalid_request_error", "invite_unusable", err.Error())

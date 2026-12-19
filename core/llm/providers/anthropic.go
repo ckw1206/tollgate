@@ -172,7 +172,10 @@ func (p *Anthropic) ChatStream(ctx context.Context, m *llm.Model, req *llm.ChatR
 		}
 		switch ev.Type {
 		case "message_start":
+			// Input and cache counts are exact here; output_tokens is a
+			// placeholder (1) until message_delta, so this is not Final.
 			u = ev.Message.Usage.usage()
+			u.Final = false
 			return emit(ch.Role())
 		case "content_block_delta":
 			if ev.Delta.Type == "text_delta" {
@@ -180,6 +183,7 @@ func (p *Anthropic) ChatStream(ctx context.Context, m *llm.Model, req *llm.ChatR
 			}
 		case "message_delta":
 			u.Output = ev.Usage.OutputTokens // cumulative
+			u.Final = true
 			if ev.Delta.StopReason != "" {
 				return emit(ch.Finish(anthropicFinish(ev.Delta.StopReason)))
 			}

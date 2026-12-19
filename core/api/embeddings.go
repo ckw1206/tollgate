@@ -59,7 +59,12 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	var u llm.Usage
 	if err != nil {
-		rec.Status, rec.ErrorMessage = "error", err.Error()
+		rec.Status, rec.ErrorMessage = "error", upstreamErrMessage(err)
+		if _, ok := lostBody(err); ok && !m.Prices.Free() {
+			// The upstream ran the batch; bill the input estimate, not $0.
+			u = llm.Usage{Input: int64(len(body))/4 + 1}
+			rec.ErrorMessage += " (" + estimatedNote + ")"
+		}
 		rec.HTTPStatus = writeUpstreamError(w, err)
 	} else {
 		u = res.Usage

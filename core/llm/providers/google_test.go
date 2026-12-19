@@ -61,7 +61,7 @@ func TestGoogle_Vertex_StreamURLAndToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// role + 2 text + finish
-	if n != 4 || u != (llm.Usage{Input: 3, Output: 2}) {
+	if n != 4 || u != (llm.Usage{Input: 3, Output: 2, Final: true}) {
 		t.Fatalf("n=%d usage=%+v", n, u)
 	}
 }

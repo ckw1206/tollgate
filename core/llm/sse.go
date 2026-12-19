@@ -2,7 +2,10 @@ package llm
 
 import (
 	"bufio"
+	"errors"
 	"io"
+	"log/slog"
+	"net/http"
 	"strings"
 )
 
@@ -36,7 +39,13 @@ func ReadSSE(r io.Reader, fn func(event, data string) error) error {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return err
+		if errors.Is(err, bufio.ErrTooLong) {
+			return &UpstreamError{Status: http.StatusBadGateway, Message: "upstream event too large"}
+		}
+		// A failed read names the upstream address (a reset connection): log it,
+		// give callers only the generic transport message.
+		slog.Warn("upstream stream read failed", "err", err)
+		return TransportError(err)
 	}
 	return dispatch()
 }

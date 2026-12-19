@@ -29,6 +29,8 @@ type fakeProvider struct {
 	chunks []string
 	err    error
 	during func(ctx context.Context) // runs mid-stream with the upstream ctx
+
+	embedErr error
 }
 
 func (f *fakeProvider) Chat(ctx context.Context, _ *llm.Model, _ *llm.ChatRequest) (*llm.Result, error) {
@@ -58,6 +60,9 @@ func (f *fakeProvider) ChatStream(ctx context.Context, _ *llm.Model, _ *llm.Chat
 }
 
 func (f *fakeProvider) Embed(context.Context, *llm.Model, []byte) (*llm.Result, error) {
+	if f.embedErr != nil {
+		return nil, f.embedErr
+	}
 	return &llm.Result{Body: []byte(`{"data":[]}`), Usage: llm.Usage{Input: 3}}, nil
 }
 
@@ -655,6 +660,10 @@ func TestChat_StreamCutBeforeUsage_BillsAnEstimate(t *testing.T) {
 		{"no usage reported", llm.Usage{}, llm.Usage{Input: llm.EstimateInputTokens(req), Output: 100}},
 		// Anthropic: input comes first (message_start), output only at the end.
 		{"input only", llm.Usage{Input: 1000, CacheRead: 50}, llm.Usage{Input: 1000, CacheRead: 50, Output: 100}},
+		// Anthropic as it really is: message_start's output_tokens is a placeholder 1.
+		{"anthropic placeholder output", llm.Usage{Input: 1000, Output: 1}, llm.Usage{Input: 1000, Output: 100}},
+		// A usage report with no output count (prompt-only) doesn't stand for the output.
+		{"final usage without output", llm.Usage{Input: 1000, Final: true}, llm.Usage{Input: 1000, Output: 100}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -695,10 +704,10 @@ func TestChat_StreamCutBeforeUsage_LeavesExactUsageAlone(t *testing.T) {
 		{"reported usage above the floor", streamBody, 10, llm.Usage{Input: 1000, Output: 500}, deadline},
 		// The final report arrived (exact) and then the connection dropped: a
 		// byte-based guess (100 here) must not replace the real count.
-		{"reported output below the byte estimate", streamBody, 10, llm.Usage{Input: 1000, Output: 30}, deadline},
+		{"reported output below the byte estimate", streamBody, 10, llm.Usage{Input: 1000, Output: 30, Final: true}, deadline},
 		{"no output arrived", streamBody, 0, llm.Usage{}, deadline},
 		{"$0 model", strings.Replace(streamBody, `"fast"`, `"slow"`, 1), 10, llm.Usage{}, deadline},
-		{"clean end", streamBody, 10, llm.Usage{Input: 5, Output: 2}, nil},
+		{"clean end", streamBody, 10, llm.Usage{Input: 5, Output: 2, Final: true}, nil}, // providers report Final usage on a clean end
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -153,7 +153,7 @@ export default function Users() {
           title={`${confirming.kind === 'delete' ? 'Delete' : 'Disable'} "${confirming.user.email}"?`}
           body={confirming.kind === 'delete'
             ? 'This sign-up was never approved, so it has no keys or usage. The account is removed for good; if they sign in with Google again, they start over as pending.'
-            : "They're signed out and their API keys stop working immediately. Enable restores them."}
+            : "They're signed out everywhere, and their API keys and any invites they created stop working immediately. Enabling restores the keys and invites; they sign in again."}
           confirm={confirming.kind === 'delete' ? 'Delete' : 'Disable'}
           onConfirm={confirmed}
           onClose={() => setConfirming(null)}

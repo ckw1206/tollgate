@@ -87,6 +87,30 @@ func serve() error {
 	if err := c.Ping(ctx); err != nil {
 		return fmt.Errorf("redis: %w", err)
 	}
+	// Sessions from before the per-user index would otherwise survive a
+	// disable or password reset until their TTL. One-shot, in the background,
+	// so a large session count never delays the port opening; retried until it
+	// succeeds (revokes scan for unindexed sessions meanwhile).
+	go func() {
+		for wait := 5 * time.Second; ; wait = min(2*wait, 5*time.Minute) {
+			n, err := c.IndexSessions(ctx)
+			if err == nil {
+				if n > 0 {
+					slog.Info("indexed console sessions", "count", n)
+				}
+				return
+			}
+			if ctx.Err() != nil {
+				return // shutting down
+			}
+			slog.Error("index console sessions; retrying", "err", err, "in", wait)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+	}()
 	store := repo.New(d)
 	var setup *consoleapi.SetupToken
 	if n, err := store.CountUsers(ctx); err != nil {
