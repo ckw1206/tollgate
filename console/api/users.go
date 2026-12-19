@@ -75,6 +75,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "password must be at least 12 characters")
 		return
 	}
+	// Pending is one-way: an admin approves (false). Setting it would lock an account
+	// out of the console while its API keys keep working at the gateway; disable instead.
+	if in.Pending != nil && *in.Pending {
+		badRequest(w, "pending can only be cleared; disable the account instead")
+		return
+	}
 	if in.GroupID != nil {
 		if _, err := s.Store.GetGroup(r.Context(), *in.GroupID); err != nil {
 			badRequest(w, "unknown group")

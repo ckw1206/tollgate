@@ -161,8 +161,8 @@ func TestLanding_PublicAndCacheable(t *testing.T) {
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=60" {
 		t.Fatalf("%d %q", w.Code, w.Header().Get("Cache-Control"))
 	}
-	got := decodeInto[map[string]string](t, w)
-	want := map[string]string{"server_name": "Tollgate", "server_icon": "", "landing_headline": "", "landing_tagline": "",
+	got := decodeInto[map[string]any](t, w)
+	want := map[string]any{"google": false, "server_name": "Tollgate", "server_icon": "", "landing_headline": "", "landing_tagline": "",
 		"version": "v0.0.0-test", "commit": "0123456789abcdef0123456789abcdef01234567"}
 	if fmt.Sprint(got) != fmt.Sprint(want) { // exact key set: nothing else leaks to anonymous callers
 		t.Fatalf("got %v", got)

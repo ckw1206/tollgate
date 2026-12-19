@@ -21,6 +21,7 @@ export interface User {
   role: Role
   group_id: string
   disabled: boolean
+  pending: boolean
   extra_models: string[] // granted on top of the group's; empty = none
   created_at: string
 }
@@ -173,6 +174,7 @@ export interface LandingInfo {
   landing_tagline: string
   version: string
   commit: string
+  google: boolean
 }
 
 // /auth/me adds the build version to the settings row (read-only).

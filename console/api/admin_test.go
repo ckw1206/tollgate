@@ -431,7 +431,7 @@ func TestSettings_LandingCopy(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	st := decodeInto[repo.Settings](t, e.as("admin@x.io", "GET", "/console/api/v1/settings", nil))
-	l := decodeInto[map[string]string](t, e.raw("", "GET", "/auth/landing", nil))
+	l := decodeInto[map[string]any](t, e.raw("", "GET", "/auth/landing", nil))
 	if st.LandingHeadline != h || st.LandingTagline != tg || l["landing_headline"] != h || l["landing_tagline"] != tg || l["server_name"] != "Mine" {
 		t.Fatalf("round trip: %+v %v", st, l)
 	}
