@@ -207,13 +207,16 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UserUpdate) (*User
 		WHERE id=$1 RETURNING `+userCols, id, in.Name, in.Role, in.GroupID, in.Disabled, in.ExtraModels, pw, in.Pending, in.GoogleLinked))
 }
 
-// DeleteUser removes an account that never took part in anything that must stay
-// attributable: no API keys (keys are archived, never removed, and carry the spend
-// history) and no invites created. Anyone else returns ErrUserHasHistory and should be
-// disabled instead. The foreign keys enforce it, so a key created concurrently can't
-// slip past a check. Invites the user accepted forget who used them; audit entries keep
-// the actor's email (actor_id is set null); playground sessions go with the user.
-func (s *Store) DeleteUser(ctx context.Context, id string) error {
+// DeletePendingUser removes a pending account: a Google sign-up nobody approved. Pending
+// is one-way (approval clears it, nothing sets it), so such an account never had
+// console or API access and has nothing that must stay attributable: no keys, no
+// playground spend (billed without a key and buffered in process, so it can't be
+// checked for in the database), no invites. Any other account returns ErrNotPending and
+// should be disabled instead. The pending test is part of the DELETE, so an approval
+// racing the delete wins or loses atomically. The foreign keys (API keys, spend, invites
+// created) are a second guard: ErrUserHasHistory. Audit entries keep the actor's email
+// (actor_id is set null); playground sessions go with the user.
+func (s *Store) DeletePendingUser(ctx context.Context, id string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -222,7 +225,7 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	if _, err := tx.Exec(ctx, `UPDATE invites SET used_by = NULL WHERE used_by = $1`, id); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1 AND pending`, id)
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23503" { // foreign_key_violation
 		return ErrUserHasHistory
@@ -231,6 +234,13 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return ErrNotPending
+		}
 		return ErrNotFound
 	}
 	return tx.Commit(ctx)

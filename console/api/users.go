@@ -136,10 +136,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}{after, n})
 }
 
-// deleteUser is the DELETE route. Only an account with nothing attributable to it (no
-// API keys, no invites created; e.g. an unwanted Google sign-up) is removed; anyone
-// else gets 409 and is disabled instead (PUT disabled:true), so spend history stays
-// attributable.
+// deleteUser is the DELETE route. Only a pending account (a Google sign-up nobody
+// approved, which never had access) is removed; anyone else gets 409 and is disabled
+// instead (PUT disabled:true), so their spend, including playground spend not yet
+// flushed, stays attributable.
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	u, err := s.Store.GetUser(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -150,10 +150,10 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "you can't delete yourself")
 		return
 	}
-	if err := s.Store.DeleteUser(r.Context(), u.ID); err != nil {
-		if errors.Is(err, repo.ErrUserHasHistory) {
-			api.WriteError(w, 409, "invalid_request_error", "user_has_history",
-				"this user has API keys or created invites, so their history must stay attributable; disable them instead")
+	if err := s.Store.DeletePendingUser(r.Context(), u.ID); err != nil {
+		if errors.Is(err, repo.ErrNotPending) || errors.Is(err, repo.ErrUserHasHistory) {
+			api.WriteError(w, 409, "invalid_request_error", "not_deletable",
+				"only pending sign-ups can be deleted; disable this account instead")
 			return
 		}
 		storeErr(w, err)

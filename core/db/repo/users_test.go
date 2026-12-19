@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"tollgate/core/db/dbtest"
 	"tollgate/core/db/repo"
@@ -239,54 +238,48 @@ func TestUpdateUser_GoogleLinkedAndHasPassword(t *testing.T) {
 	}
 }
 
-func TestDeleteUser(t *testing.T) {
+func TestDeletePendingUser(t *testing.T) {
 	s, g := newStore(t)
 	ctx := context.Background()
 	admin, _ := s.CreateUser(ctx, "admin@x.io", "A", "hunter22hunter22", "admin", g.ID)
 
-	// No history: removed, playground sessions with it.
+	// A pending sign-up is removed, playground sessions with it.
 	fresh, _ := s.CreatePendingUser(ctx, "fresh@x.io", "F")
 	if _, err := s.CreatePlaygroundSession(ctx, fresh.ID, "p", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteUser(ctx, fresh.ID); err != nil {
+	if err := s.DeletePendingUser(ctx, fresh.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetUser(ctx, fresh.ID); !errors.Is(err, repo.ErrNotFound) {
 		t.Fatalf("still there: %v", err)
 	}
-	if err := s.DeleteUser(ctx, fresh.ID); !errors.Is(err, repo.ErrNotFound) {
+	if err := s.DeletePendingUser(ctx, fresh.ID); !errors.Is(err, repo.ErrNotFound) {
 		t.Fatalf("second delete: %v", err)
 	}
 
-	// Accepted an invite: removed; the invite stays used but forgets by whom.
-	token, inv, err := s.CreateInvite(ctx, admin.ID, "member", g.ID, "", time.Hour)
-	if err != nil {
+	// Anyone not pending stays, even with no history at all.
+	if err := s.DeletePendingUser(ctx, admin.ID); !errors.Is(err, repo.ErrNotPending) {
+		t.Fatalf("active user: got %v, want ErrNotPending", err)
+	}
+	approved, _ := s.CreatePendingUser(ctx, "approved@x.io", "Ap")
+	no := false
+	if _, err := s.UpdateUser(ctx, approved.ID, repo.UserUpdate{Pending: &no}); err != nil {
 		t.Fatal(err)
 	}
-	invited, err := s.AcceptInvite(ctx, token, "inv@x.io", "I", "hunter22hunter22")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DeleteUser(ctx, invited.ID); err != nil {
-		t.Fatalf("invited user: %v", err)
-	}
-	invs, _ := s.ListInvites(ctx)
-	for _, i := range invs {
-		if i.ID == inv.ID && (i.UsedBy != nil || i.UsedAt == nil) {
-			t.Fatalf("invite after delete: %+v", i)
-		}
+	if err := s.DeletePendingUser(ctx, approved.ID); !errors.Is(err, repo.ErrNotPending) {
+		t.Fatalf("approved user: got %v, want ErrNotPending", err)
 	}
 
-	// History: owns a key (even an archived one carries spend), or created an invite.
-	withKey, _ := s.CreateUser(ctx, "key@x.io", "K", "hunter22hunter22", "member", g.ID)
-	if _, _, err := s.CreateKey(ctx, withKey.ID, repo.KeyInput{Alias: "k", GroupID: g.ID, BudgetType: "unlimited"}); err != nil {
+	// Second guard: the foreign keys still refuse a pending account that somehow owns a key.
+	odd, _ := s.CreatePendingUser(ctx, "odd@x.io", "O")
+	if _, _, err := s.CreateKey(ctx, odd.ID, repo.KeyInput{Alias: "k", GroupID: g.ID, BudgetType: "unlimited"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []*repo.User{withKey, admin} {
-		if err := s.DeleteUser(ctx, u.ID); !errors.Is(err, repo.ErrUserHasHistory) {
-			t.Fatalf("%s: got %v, want ErrUserHasHistory", u.Email, err)
-		}
+	if err := s.DeletePendingUser(ctx, odd.ID); !errors.Is(err, repo.ErrUserHasHistory) {
+		t.Fatalf("pending with key: got %v, want ErrUserHasHistory", err)
+	}
+	for _, u := range []*repo.User{admin, approved, odd} {
 		if _, err := s.GetUser(ctx, u.ID); err != nil {
 			t.Fatalf("%s must survive a refused delete: %v", u.Email, err)
 		}

@@ -18,7 +18,7 @@ func TestUsers_Delete(t *testing.T) {
 	if w := e.as("member@x.io", "DELETE", "/console/api/v1/users/"+signup.ID, nil); w.Code != 403 {
 		t.Fatalf("member delete: %d %s", w.Code, w.Body)
 	}
-	// An unwanted sign-up with no history is removed and audited.
+	// An unapproved sign-up is removed and audited.
 	if w := e.as("admin@x.io", "DELETE", "/console/api/v1/users/"+signup.ID, nil); w.Code != 204 {
 		t.Fatalf("delete signup: %d %s", w.Code, w.Body)
 	}
@@ -33,19 +33,29 @@ func TestUsers_Delete(t *testing.T) {
 		t.Fatalf("delete again: %d", w.Code)
 	}
 
-	// A user with an API key keeps their history: 409, and they're still there.
-	if _, _, err := e.store.CreateKey(ctx, e.member.ID, repo.KeyInput{Alias: "k", GroupID: e.group.ID, BudgetType: "unlimited"}); err != nil {
+	// Anyone who isn't pending may have spend the database hasn't seen yet (a
+	// playground stream, the in-process buffer): 409, disable instead. This holds even
+	// with no keys, invites or spend rows at all, and once a sign-up is approved.
+	approved, _ := e.store.CreatePendingUser(ctx, "approved@x.io", "A")
+	no := false
+	if _, err := e.store.UpdateUser(ctx, approved.ID, repo.UserUpdate{Pending: &no}); err != nil {
 		t.Fatal(err)
 	}
-	if w := e.as("admin@x.io", "DELETE", "/console/api/v1/users/"+e.member.ID, nil); w.Code != 409 || errCode(t, w) != "user_has_history" {
-		t.Fatalf("delete with key: %d %s", w.Code, w.Body)
-	}
-	if u, err := e.store.GetUser(ctx, e.member.ID); err != nil || u.Disabled {
-		t.Fatalf("refused delete must leave the user as is: %v %+v", err, u)
+	for _, id := range []string{e.member.ID, e.viewer.ID, approved.ID} {
+		if w := e.as("admin@x.io", "DELETE", "/console/api/v1/users/"+id, nil); w.Code != 409 || errCode(t, w) != "not_deletable" {
+			t.Fatalf("delete %s: %d %s", id, w.Code, w.Body)
+		}
+		if u, err := e.store.GetUser(ctx, id); err != nil || u.Disabled {
+			t.Fatalf("refused delete must leave the user as is: %v %+v", err, u)
+		}
 	}
 
-	// A deleted user's open session stops working.
+	// A deleted sign-up's open session (it can reach /auth/me while pending) stops working.
 	victim, _ := e.store.CreateUser(ctx, "gone@x.io", "G", "hunter22hunter22", "member", e.group.ID)
+	yes := true
+	if _, err := e.store.UpdateUser(ctx, victim.ID, repo.UserUpdate{Pending: &yes}); err != nil {
+		t.Fatal(err)
+	}
 	if w := e.as("gone@x.io", "GET", "/auth/me", nil); w.Code != 200 {
 		t.Fatalf("me before: %d", w.Code)
 	}

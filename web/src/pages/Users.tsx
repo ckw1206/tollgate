@@ -71,7 +71,7 @@ export default function Users() {
       <PageHeader
         title="Users & groups"
         tabs={PEOPLE_TABS}
-        description="Create an account directly, send a one-time invite link, or let users sign in with Google — those wait for approval. Disable keeps an account's history; Delete is only for accounts that never had a key or sent an invite."
+        description="Create an account directly, send a one-time invite link, or let users sign in with Google — those wait for approval. Sign-ups you don't approve can be deleted; anyone approved can only be disabled, which keeps their history."
       >
         {writable && <Button disabled={!groups.data} onClick={() => setCreating(true)}>Create user</Button>}
         {can('invites:write') && <Button variant="ghost" disabled={!groups.data} onClick={() => setInviting(true)}>Invite user</Button>}
@@ -106,7 +106,9 @@ export default function Users() {
                       {u.disabled
                         ? <Button size="sm" variant="ghost" onClick={() => update(u, { disabled: false })}>Enable</Button>
                         : <Button size="sm" variant="ghost" onClick={() => setConfirming({ kind: 'disable', user: u })}>Disable</Button>}
-                      <Button size="sm" variant="danger" onClick={() => setConfirming({ kind: 'delete', user: u })}>Delete</Button>
+                      {u.pending && (
+                        <Button size="sm" variant="danger" onClick={() => setConfirming({ kind: 'delete', user: u })}>Delete</Button>
+                      )}
                     </>
                   )}
                 </RowActions>
@@ -150,7 +152,7 @@ export default function Users() {
         <ConfirmDialog
           title={`${confirming.kind === 'delete' ? 'Delete' : 'Disable'} "${confirming.user.email}"?`}
           body={confirming.kind === 'delete'
-            ? 'The account is removed for good. Only accounts that never had an API key or created an invite can be deleted; anyone else keeps their history and can only be disabled.'
+            ? 'This sign-up was never approved, so it has no keys or usage. The account is removed for good; if they sign in with Google again, they start over as pending.'
             : "They're signed out and their API keys stop working immediately. Enable restores them."}
           confirm={confirming.kind === 'delete' ? 'Delete' : 'Disable'}
           onConfirm={confirmed}
