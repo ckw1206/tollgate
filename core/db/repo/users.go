@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -204,4 +205,33 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UserUpdate) (*User
 			password_hash = COALESCE($7, password_hash),
 			updated_at = now()
 		WHERE id=$1 RETURNING `+userCols, id, in.Name, in.Role, in.GroupID, in.Disabled, in.ExtraModels, pw, in.Pending, in.GoogleLinked))
+}
+
+// DeleteUser removes an account that never took part in anything that must stay
+// attributable: no API keys (keys are archived, never removed, and carry the spend
+// history) and no invites created. Anyone else returns ErrUserHasHistory and should be
+// disabled instead. The foreign keys enforce it, so a key created concurrently can't
+// slip past a check. Invites the user accepted forget who used them; audit entries keep
+// the actor's email (actor_id is set null); playground sessions go with the user.
+func (s *Store) DeleteUser(ctx context.Context, id string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE invites SET used_by = NULL WHERE used_by = $1`, id); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23503" { // foreign_key_violation
+		return ErrUserHasHistory
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
 }

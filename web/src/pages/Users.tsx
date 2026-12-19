@@ -4,7 +4,7 @@ import { useAuth } from '../auth'
 import CreateUserDialog from '../components/CreateUserDialog'
 import EditUserDialog from '../components/EditUserDialog'
 import InviteDialog from '../components/InviteDialog'
-import { Badge, Button, ErrorText, PageHeader, RowActions, rowsOf, SecretDialog, Table, useLoad } from '../components/ui'
+import { Badge, Button, ConfirmDialog, ErrorText, PageHeader, RowActions, rowsOf, SecretDialog, Table, useLoad } from '../components/ui'
 import { PEOPLE_TABS } from '../Layout'
 import type { Group, User } from '../types'
 
@@ -40,15 +40,26 @@ export default function Users() {
   const [url, setUrl] = useState('')
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<User | null>(null)
-  const [approveError, setApproveError] = useState('')
+  const [rowError, setRowError] = useState('')
   const [created, setCreated] = useState<{ email: string; password: string } | null>(null)
+  // Disable and Delete ask first; Approve and Enable act at once.
+  const [confirming, setConfirming] = useState<{ kind: 'disable' | 'delete'; user: User } | null>(null)
 
-  const approve = (u: User) => {
-    setApproveError('')
-    void api('/console/api/v1/users/' + u.id, { method: 'PUT', body: { pending: false } }).then(
+  const update = (u: User, body: { pending?: boolean; disabled?: boolean }) => {
+    setRowError('')
+    void api('/console/api/v1/users/' + u.id, { method: 'PUT', body }).then(
       () => users.reload(),
-      (e: Error) => setApproveError(e.message),
+      (e: Error) => setRowError(e.message),
     )
+  }
+  // Errors (e.g. 409: the user has keys, disable instead) stay in the ConfirmDialog.
+  const confirmed = async () => {
+    if (!confirming) return
+    const { kind, user } = confirming
+    if (kind === 'delete') await api('/console/api/v1/users/' + user.id, { method: 'DELETE' })
+    else await api('/console/api/v1/users/' + user.id, { method: 'PUT', body: { disabled: true } })
+    setConfirming(null)
+    users.reload()
   }
 
   const groupOf = (u: User) => groups.data?.find((g) => g.id === u.group_id)
@@ -60,14 +71,14 @@ export default function Users() {
       <PageHeader
         title="Users & groups"
         tabs={PEOPLE_TABS}
-        description="Create an account directly, send a one-time invite link, or let users sign in with Google — those wait for approval."
+        description="Create an account directly, send a one-time invite link, or let users sign in with Google — those wait for approval. Disable keeps an account's history; Delete is only for accounts that never had a key or sent an invite."
       >
         {writable && <Button disabled={!groups.data} onClick={() => setCreating(true)}>Create user</Button>}
         {can('invites:write') && <Button variant="ghost" disabled={!groups.data} onClick={() => setInviting(true)}>Invite user</Button>}
       </PageHeader>
       <div className="mb-4">
         <ErrorText>{users.error}</ErrorText>
-        <ErrorText>{approveError}</ErrorText>
+        <ErrorText>{rowError}</ErrorText>
       </div>
       <Table
         rows={rowsOf(users)}
@@ -87,10 +98,16 @@ export default function Users() {
               (writable && u.pending) || editable(u) ? (
                 <RowActions>
                   {writable && u.pending && (
-                    <Button size="sm" onClick={() => void approve(u)}>Approve</Button>
+                    <Button size="sm" onClick={() => update(u, { pending: false })}>Approve</Button>
                   )}
                   {editable(u) && (
-                    <Button size="sm" variant="ghost" onClick={() => setEditing(u)}>Edit</Button>
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(u)}>Edit</Button>
+                      {u.disabled
+                        ? <Button size="sm" variant="ghost" onClick={() => update(u, { disabled: false })}>Enable</Button>
+                        : <Button size="sm" variant="ghost" onClick={() => setConfirming({ kind: 'disable', user: u })}>Disable</Button>}
+                      <Button size="sm" variant="danger" onClick={() => setConfirming({ kind: 'delete', user: u })}>Delete</Button>
+                    </>
                   )}
                 </RowActions>
               ) : null,
@@ -127,6 +144,17 @@ export default function Users() {
             setEditing(null)
             users.reload()
           }}
+        />
+      )}
+      {confirming && (
+        <ConfirmDialog
+          title={`${confirming.kind === 'delete' ? 'Delete' : 'Disable'} "${confirming.user.email}"?`}
+          body={confirming.kind === 'delete'
+            ? 'The account is removed for good. Only accounts that never had an API key or created an invite can be deleted; anyone else keeps their history and can only be disabled.'
+            : "They're signed out and their API keys stop working immediately. Enable restores them."}
+          confirm={confirming.kind === 'delete' ? 'Delete' : 'Disable'}
+          onConfirm={confirmed}
+          onClose={() => setConfirming(null)}
         />
       )}
       {url && <SecretDialog title="Invite link" body="Send this link to the invitee. It works once." value={url} onClose={() => setUrl('')} />}
