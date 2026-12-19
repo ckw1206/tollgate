@@ -629,3 +629,107 @@ func TestChat_TransportErrorHidesUpstreamURL(t *testing.T) {
 		}
 	}
 }
+
+// contentChunks is n OpenAI-shaped chunks, each carrying 40 bytes of output.
+func contentChunks(n int) []string {
+	c := make([]string, n)
+	for i := range c {
+		c[i] = `{"choices":[{"delta":{"content":"` + strings.Repeat("word", 10) + `"}}]}`
+	}
+	return c
+}
+
+// A priced stream cut before its final usage report (the upstream deadline, a
+// dropped connection) must not be billed at zero: the record carries the input
+// estimate plus the output that arrived, marked as estimated.
+func TestChat_StreamCutBeforeUsage_BillsAnEstimate(t *testing.T) {
+	deadline := &llm.UpstreamError{Status: 502, Message: "context deadline exceeded"}
+	req, _ := llm.ParseChatRequest([]byte(streamBody))
+	fast := llm.Prices{InputMicros: 2_500_000, OutputMicros: 10_000_000}
+	cases := []struct {
+		name     string
+		reported llm.Usage
+		want     llm.Usage
+	}{
+		// OpenAI-compatible: all usage comes in the last chunk, so nothing was reported.
+		{"no usage reported", llm.Usage{}, llm.Usage{Input: llm.EstimateInputTokens(req), Output: 100}},
+		// Anthropic: input comes first (message_start), output only at the end.
+		{"input only", llm.Usage{Input: 1000, CacheRead: 50}, llm.Usage{Input: 1000, CacheRead: 50, Output: 100}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, repo.KeyInput{})
+			e.prov.chunks = contentChunks(10) // 400 bytes ≈ 100 tokens
+			e.prov.usage, e.prov.err = tc.reported, deadline
+			w := e.do("POST", "/v1/chat/completions", e.raw, streamBody)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"code":"upstream_error"`) {
+				t.Fatalf("code=%d body=%q", w.Code, w.Body)
+			}
+			if len(e.records) != 1 {
+				t.Fatalf("records=%d", len(e.records))
+			}
+			got := e.records[0]
+			if got.InputTokens != tc.want.Input || got.CacheReadTokens != tc.want.CacheRead || got.OutputTokens != tc.want.Output {
+				t.Fatalf("tokens in=%d cache=%d out=%d, want %+v", got.InputTokens, got.CacheReadTokens, got.OutputTokens, tc.want)
+			}
+			if want := llm.Cost(tc.want, fast); got.CostNanos != want || want == 0 {
+				t.Fatalf("cost %d, want %d", got.CostNanos, want)
+			}
+			if got.Status != "error" || got.HTTPStatus != 200 || !strings.Contains(got.ErrorMessage, "usage estimated") || !strings.Contains(got.ErrorMessage, "deadline") {
+				t.Fatalf("record=%+v", got)
+			}
+		})
+	}
+}
+
+// A reported count is never replaced (up or down), and a stream with no
+// output, a $0 model or a clean end is left exactly as reported.
+func TestChat_StreamCutBeforeUsage_LeavesExactUsageAlone(t *testing.T) {
+	deadline := &llm.UpstreamError{Status: 502, Message: "context deadline exceeded"}
+	cases := []struct {
+		name, body string
+		chunks     int
+		usage      llm.Usage
+		err        error
+	}{
+		{"reported usage above the floor", streamBody, 10, llm.Usage{Input: 1000, Output: 500}, deadline},
+		// The final report arrived (exact) and then the connection dropped: a
+		// byte-based guess (100 here) must not replace the real count.
+		{"reported output below the byte estimate", streamBody, 10, llm.Usage{Input: 1000, Output: 30}, deadline},
+		{"no output arrived", streamBody, 0, llm.Usage{}, deadline},
+		{"$0 model", strings.Replace(streamBody, `"fast"`, `"slow"`, 1), 10, llm.Usage{}, deadline},
+		{"clean end", streamBody, 10, llm.Usage{Input: 5, Output: 2}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, repo.KeyInput{})
+			e.prov.chunks = contentChunks(tc.chunks)
+			e.prov.usage, e.prov.err = tc.usage, tc.err
+			e.do("POST", "/v1/chat/completions", e.raw, tc.body)
+			if len(e.records) != 1 {
+				t.Fatalf("records=%d", len(e.records))
+			}
+			got := e.records[0]
+			if got.InputTokens != tc.usage.Input || got.OutputTokens != tc.usage.Output || strings.Contains(got.ErrorMessage, "estimated") {
+				t.Fatalf("record=%+v, want usage %+v unchanged", got, tc.usage)
+			}
+		})
+	}
+}
+
+// A client that leaves mid-stream on a priced model: the provider drains, and
+// if that drain is then cut by the deadline the output still counts.
+func TestChat_StreamClientGoneThenCut_BillsAnEstimate(t *testing.T) {
+	e := newEnv(t, repo.KeyInput{})
+	e.prov.chunks = contentChunks(10)
+	e.prov.usage, e.prov.err = llm.Usage{}, &llm.UpstreamError{Status: 502, Message: "context deadline exceeded"}
+	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(streamBody))
+	r.Header.Set("Authorization", "Bearer "+e.raw)
+	e.h.ServeHTTP(&failingWriter{ResponseRecorder: httptest.NewRecorder()}, r)
+	if len(e.records) != 1 {
+		t.Fatalf("records=%d", len(e.records))
+	}
+	if got := e.records[0]; got.OutputTokens != 100 || got.CostNanos == 0 || !strings.Contains(got.ErrorMessage, "usage estimated") {
+		t.Fatalf("record=%+v", got)
+	}
+}

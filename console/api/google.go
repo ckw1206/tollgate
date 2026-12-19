@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -132,7 +131,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(ui.Email))
+	email := repo.NormalizeEmail(ui.Email)
 	u, err := s.Store.GetUserByEmail(r.Context(), email)
 	switch {
 	case err == nil && u.Disabled:
@@ -183,24 +182,22 @@ func (s *Server) linkConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := auth.ClientIP(r, s.TrustedProxies)
-	if u.Disabled { // a disabled account must not confirm a link, same as password login
-		s.Cache.RecordLoginFailure(r.Context(), ip, u.Email)
-		api.WriteError(w, 401, "authentication_error", "invalid_credentials", "invalid email or password")
-		return
-	}
-	if blocked, err := s.Cache.LoginBlocked(r.Context(), ip, u.Email); err != nil || blocked {
+	// Reserve the attempt before any check, as in login: a parallel burst can't
+	// exceed the limit, and a refused attempt keeps its reservation as the failure.
+	if ok, err := s.Cache.LoginAttempt(r.Context(), ip, u.Email); err != nil || !ok {
 		if err != nil {
 			slog.Error("link throttle", "err", err)
 		}
 		api.WriteError(w, 429, "rate_limit_error", "too_many_attempts", "too many failed attempts; try again in 15 minutes")
 		return
 	}
-	if !repo.CheckPassword(u, in.Password) {
-		s.Cache.RecordLoginFailure(r.Context(), ip, u.Email)
+	if u.Disabled || !repo.CheckPassword(u, in.Password) { // a disabled account must not confirm a link, same as password login
 		api.WriteError(w, 401, "authentication_error", "invalid_credentials", "invalid email or password")
 		return
 	}
-	s.Cache.ClearLoginFailures(r.Context(), u.Email)
+	if err := s.Cache.LoginSucceeded(r.Context(), ip, u.Email); err != nil {
+		slog.Error("link throttle reset", "err", err)
+	}
 	if err := s.Cache.DelLinkToken(r.Context(), in.Token); err != nil {
 		storeErr(w, err)
 		return

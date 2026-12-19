@@ -64,6 +64,9 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	for _, w := range cfg.Warnings() {
+		slog.Warn("config: " + w)
+	}
 	v, err := vault.New(cfg.EncryptionKey)
 	if err != nil {
 		return err
@@ -95,7 +98,11 @@ func serve() error {
 		slog.Warn("First-run setup: " + cfg.BaseURL + "/setup?token=" + tok)
 	}
 
-	httpClient := &http.Client{Timeout: 10 * time.Minute}
+	// Every upstream call carries its own deadline (chat and embeddings: 10 min,
+	// see api.upstreamTimeout). Client.Timeout is only a backstop for a caller
+	// without one, so it must outlast that deadline: an equal timeout could cut a
+	// stream first, as a plain transport error the handler can't tell apart.
+	httpClient := &http.Client{Timeout: 15 * time.Minute}
 	reg := llm.NewRegistry(map[string]llm.Provider{
 		"openai":    &providers.OpenAI{HTTP: httpClient},
 		"anthropic": &providers.Anthropic{HTTP: httpClient},

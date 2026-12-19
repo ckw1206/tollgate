@@ -110,3 +110,55 @@ func TestPost_TimeoutIsGeneric(t *testing.T) {
 		t.Fatalf("client message leaks URL: %q", ue.Message)
 	}
 }
+
+// Every provider's non-streaming read goes through the same cap.
+func TestChat_CapsTheResponseBodyForEveryProvider(t *testing.T) {
+	old := maxUpstreamBody
+	maxUpstreamBody = 1 << 10
+	t.Cleanup(func() { maxUpstreamBody = old })
+	big := `{"pad":"` + strings.Repeat("x", 4<<10) + `"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, big) }))
+	t.Cleanup(srv.Close)
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
+	for name, call := range map[string]func() error{
+		"anthropic": func() error {
+			_, err := (&Anthropic{HTTP: srv.Client()}).Chat(context.Background(),
+				&llm.Model{Provider: "anthropic", UpstreamModel: "x", APIBase: srv.URL, Secret: []byte("k")}, req(t, body))
+			return err
+		},
+		"google": func() error {
+			_, err := (&Google{HTTP: srv.Client()}).Chat(context.Background(),
+				&llm.Model{Provider: "google", UpstreamModel: "x", APIBase: srv.URL + "/v1beta", CredentialKind: "api_key", Secret: []byte("k")}, req(t, body))
+			return err
+		},
+	} {
+		var ue *llm.UpstreamError
+		if err := call(); !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || !strings.Contains(ue.Message, "too large") {
+			t.Errorf("%s: err=%v", name, err)
+		}
+	}
+}
+
+// errAfter yields some bytes, then fails the way a reset connection does.
+type errAfter struct{ sent bool }
+
+func (r *errAfter) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, `{"partial":`), nil
+	}
+	return 0, errors.New("read tcp 10.0.0.5:41234->203.0.113.7:443: read: connection reset by peer")
+}
+
+// A failed body read gets the same generic transport error as a failed dial:
+// the raw error names internal and upstream addresses.
+func TestReadCapped_ReadErrorIsGeneric(t *testing.T) {
+	_, err := readCapped(&errAfter{})
+	var ue *llm.UpstreamError
+	if !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || ue.Message != "upstream unreachable" {
+		t.Fatalf("err=%v", err)
+	}
+	if strings.Contains(err.Error(), "10.0.0.5") || !strings.Contains(ue.Detail, "10.0.0.5") {
+		t.Fatalf("client error leaks address or detail lost: err=%q detail=%q", err, ue.Detail)
+	}
+}

@@ -58,6 +58,20 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
+// Warnings lists settings that load but are probably wrong, for startup to log.
+func (c *Config) Warnings() []string {
+	var w []string
+	// Tollgate serves plain HTTP, so an https BASE_URL means a TLS proxy in front.
+	// Without TRUSTED_PROXIES every client then looks like that proxy: one shared
+	// sign-in throttle bucket (ten bad logins lock everyone out) and audit-log
+	// rows that all carry the proxy's address.
+	if strings.HasPrefix(strings.ToLower(c.BaseURL), "https://") && len(c.TrustedProxies) == 0 {
+		w = append(w, "BASE_URL is https but TRUSTED_PROXIES is empty: every client will appear to come from the reverse proxy, "+
+			"sharing one sign-in throttle and audit IP; set TRUSTED_PROXIES to the proxy's address (e.g. 172.18.0.1/32)")
+	}
+	return w
+}
+
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v

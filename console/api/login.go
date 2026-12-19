@@ -21,8 +21,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	in.Email = repo.NormalizeEmail(in.Email) // one form for the throttle and the lookup
 	ip := auth.ClientIP(r, s.TrustedProxies)
-	if blocked, err := s.Cache.LoginBlocked(r.Context(), ip, in.Email); err != nil || blocked {
+	// Reserve the attempt before the password check: a concurrent burst can't
+	// get more than LoginMaxFailures guesses past a check that runs first.
+	if ok, err := s.Cache.LoginAttempt(r.Context(), ip, in.Email); err != nil || !ok {
 		if err != nil {
 			slog.Error("login throttle", "err", err)
 		}
@@ -34,11 +37,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
 	}
 	if err != nil || u.Disabled || !repo.CheckPassword(u, in.Password) {
-		s.Cache.RecordLoginFailure(r.Context(), ip, in.Email)
-		api.WriteError(w, 401, "authentication_error", "invalid_credentials", "invalid email or password")
+		api.WriteError(w, 401, "authentication_error", "invalid_credentials", "invalid email or password") // the reservation stands as the failure
 		return
 	}
-	s.Cache.ClearLoginFailures(r.Context(), in.Email)
+	if err := s.Cache.LoginSucceeded(r.Context(), ip, in.Email); err != nil {
+		slog.Error("login throttle reset", "err", err)
+	}
 	if err := s.Sessions.Start(r.Context(), w, u.ID); err != nil {
 		storeErr(w, err)
 		return

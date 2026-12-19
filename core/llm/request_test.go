@@ -57,3 +57,37 @@ func TestParseChatRequest_Rejects(t *testing.T) {
 		}
 	}
 }
+
+// The struct decode matches keys case-insensitively while Raw is forwarded
+// verbatim, so a case variant of a parsed field would desync the two.
+func TestParseChatRequest_RejectsCaseVariantsOfParsedFields(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	for _, extra := range []string{
+		`"stream":true,"Stream":false`,
+		`"STREAM":true`,
+		`"ſtream":true`, // U+017F folds to 's' in both encoding/json and EqualFold
+		`"max_tokens":10,"Max_Tokens":99999`,
+		`"Stream_Options":{"include_usage":false}`,
+		`"Messages":[]`,
+		`"TOOLS":[]`,
+	} {
+		body := `{"model":"m",` + msgs + `,` + extra + `}`
+		if _, err := ParseChatRequest([]byte(body)); err == nil {
+			t.Errorf("accepted %s", body)
+		}
+	}
+	for _, body := range []string{
+		`{"model":"m","messages":[{"role":"user","content":"big","Content":"hi"}]}`,
+		`{"model":"m","messages":[{"role":"user","ROLE":"system","content":"hi"}]}`,
+		`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"big","Text":"hi"}]}]}`,
+		`{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"a","URL":"b"}}]}]}`,
+		`{"model":"m",` + msgs + `,"stream":true,"stream_options":{"include_usage":true,"Include_Usage":false}}`,
+	} {
+		if _, err := ParseChatRequest([]byte(body)); err == nil {
+			t.Errorf("accepted nested case variant %s", body)
+		}
+	}
+	if _, err := ParseChatRequest([]byte(`{"model":"m",` + msgs + `,"stream":true,"seed":1,"Seed":2,"user":"x"}`)); err != nil {
+		t.Fatalf("exact names and unparsed keys must pass: %v", err)
+	}
+}

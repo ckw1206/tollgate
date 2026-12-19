@@ -2,7 +2,6 @@ package repo
 
 import (
 	"context"
-	"strings"
 	"time"
 )
 
@@ -43,7 +42,7 @@ func scanInvite(r scanner) (*Invite, error) {
 func (s *Store) CreateInvite(ctx context.Context, createdBy, role, groupID, email string, ttl time.Duration) (string, *Invite, error) {
 	token := RandomToken(32)
 	var emailArg any
-	if email = strings.ToLower(strings.TrimSpace(email)); email != "" {
+	if email = NormalizeEmail(email); email != "" {
 		emailArg = email
 	}
 	inv, err := scanInvite(s.pool.QueryRow(ctx, `
@@ -86,7 +85,7 @@ func (s *Store) RevokeInvite(ctx context.Context, id string) error {
 // The conditional UPDATE row-locks the invite, so concurrent accepts serialize
 // and only the first sees a usable row.
 func (s *Store) AcceptInvite(ctx context.Context, token, email, name, password string) (*User, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = NormalizeEmail(email)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func setBase(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
@@ -51,5 +54,27 @@ func TestLoad_TrustedProxies(t *testing.T) {
 	}
 	if len(c.TrustedProxies) != 2 || c.TrustedProxies[1].String() != "172.16.0.0/12" {
 		t.Fatalf("got %v", c.TrustedProxies)
+	}
+}
+
+// Behind a TLS proxy an empty TRUSTED_PROXIES makes every client share the
+// proxy's IP (one sign-in throttle bucket for everyone): startup must say so.
+func TestWarnings_HTTPSWithoutTrustedProxies(t *testing.T) {
+	setBase(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0], "TRUSTED_PROXIES") {
+		t.Fatalf("warnings %q", w)
+	}
+	t.Setenv("TRUSTED_PROXIES", "172.10.169.3/32")
+	if c, _ = Load(); len(c.Warnings()) != 0 {
+		t.Fatalf("warned with proxies set: %q", c.Warnings())
+	}
+	t.Setenv("TRUSTED_PROXIES", "")
+	t.Setenv("BASE_URL", "http://localhost:4000")
+	if c, _ = Load(); len(c.Warnings()) != 0 {
+		t.Fatalf("warned for plain-http local dev: %q", c.Warnings())
 	}
 }
