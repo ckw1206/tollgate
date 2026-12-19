@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"tollgate/core/llm"
@@ -70,5 +71,22 @@ func TestGoogle_VertexRequiresProject(t *testing.T) {
 	m := &llm.Model{Provider: "google", UpstreamModel: "x", CredentialKind: "gcp_service_account"}
 	if _, err := g.Chat(context.Background(), m, req(t, `{"model":"g","messages":[{"role":"user","content":"x"}]}`)); !errors.Is(err, llm.ErrBadRequest) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+// A Vertex token failure can name the service account and project: the client
+// gets a generic message, the detail stays server-side.
+func TestGoogle_VertexTokenErrorIsGeneric(t *testing.T) {
+	tokenErr := errors.New(`oauth2: cannot fetch token for tg-sa@secret-proj-123.iam.gserviceaccount.com`)
+	g := &Google{HTTP: http.DefaultClient, TokenFor: func(context.Context, []byte) (string, error) { return "", tokenErr }}
+	m := &llm.Model{Name: "gem", Provider: "google", UpstreamModel: "x", CredentialKind: "gcp_service_account",
+		Secret: []byte(`{}`), Extra: llm.Extra{VertexProject: "secret-proj-123"}}
+	_, err := g.Chat(context.Background(), m, req(t, `{"model":"g","messages":[{"role":"user","content":"x"}]}`))
+	var ue *llm.UpstreamError
+	if !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || ue.Message != "upstream authentication failed" {
+		t.Fatalf("err=%v", err)
+	}
+	if strings.Contains(ue.Message, "secret-proj") || !strings.Contains(ue.Detail, "secret-proj") {
+		t.Fatalf("message=%q detail=%q", ue.Message, ue.Detail)
 	}
 }

@@ -602,3 +602,30 @@ func TestChat_GlobalCapRefusesEveryKey(t *testing.T) {
 		t.Fatalf("under the raised cap: %d %s", w.Code, w.Body)
 	}
 }
+
+// A transport error's detail (the internal upstream URL) never reaches the API
+// client, in JSON or as an SSE error event, nor the spend record, which key
+// owners can read in the console.
+func TestChat_TransportErrorHidesUpstreamURL(t *testing.T) {
+	const internal = `Post "http://10.9.8.7:8000/v1/chat/completions": dial tcp 10.9.8.7:8000: connect: connection refused`
+	for _, stream := range []bool{false, true} {
+		e := newEnv(t, repo.KeyInput{})
+		e.prov.err = llm.TransportError(errors.New(internal))
+		body := chatBody
+		if stream {
+			e.prov.chunks = []string{`{"a":1}`} // headers sent: the error becomes an SSE event
+			body = streamBody
+		}
+		w := e.do("POST", "/v1/chat/completions", e.raw, body)
+		if strings.Contains(w.Body.String(), "10.9.8.7") || !strings.Contains(w.Body.String(), "upstream unreachable") {
+			t.Fatalf("stream=%v: client body=%s", stream, w.Body)
+		}
+		if !stream && w.Code != 502 {
+			t.Fatalf("code=%d", w.Code)
+		}
+		if len(e.records) != 1 || strings.Contains(e.records[0].ErrorMessage, "10.9.8.7") ||
+			!strings.Contains(e.records[0].ErrorMessage, "upstream unreachable") {
+			t.Fatalf("stream=%v: records=%+v", stream, e.records)
+		}
+	}
+}

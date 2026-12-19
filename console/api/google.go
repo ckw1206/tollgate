@@ -32,6 +32,19 @@ type googleUserInfo struct {
 
 func (s *Server) googleEnabled() bool { return s.GoogleClientID != "" && s.GoogleClientSecret != "" }
 
+// googleBeforeSetup reports whether first-run setup hasn't happened yet (no users at
+// all). Google sign-in is refused until then: a pending user created by an anonymous
+// sign-in would make setup's "no users yet" guard fail forever. A store error counts
+// as not set up, so the check fails closed.
+func (s *Server) googleBeforeSetup(r *http.Request) bool {
+	n, err := s.Store.CountUsers(r.Context())
+	if err != nil {
+		slog.Error("google: count users", "err", err)
+		return true
+	}
+	return n == 0
+}
+
 // googleStateCookie binds the OAuth state to the browser that started the flow. The
 // Redis nonce alone proves only that *someone* started it, so an attacker could send a
 // victim their own callback URL and sign the victim into the attacker's account (login
@@ -44,19 +57,28 @@ func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
+	if s.googleBeforeSetup(r) {
+		http.Redirect(w, r, "/login?error=google", http.StatusFound)
+		return
+	}
 	state := repo.RandomToken(32)
-	if err := s.Cache.SetGoogleState(r.Context(), state, 10*time.Minute); err != nil {
+	// PKCE: the verifier stays in Redis with the state, so a stolen code can't be
+	// redeemed without it.
+	verifier := oauth2.GenerateVerifier()
+	if err := s.Cache.SetGoogleState(r.Context(), state, verifier, 10*time.Minute); err != nil {
 		storeErr(w, err)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: googleStateCookie, Value: state, Path: "/auth/google/callback",
 		HttpOnly: true, Secure: !s.Sessions.Insecure, SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	http.Redirect(w, r, googleAuthURL+"?"+url.Values{
-		"client_id":     {s.GoogleClientID},
-		"redirect_uri":  {s.BaseURL + "/auth/google/callback"},
-		"response_type": {"code"},
-		"scope":         {"openid email profile"},
-		"state":         {state},
+		"client_id":             {s.GoogleClientID},
+		"redirect_uri":          {s.BaseURL + "/auth/google/callback"},
+		"response_type":         {"code"},
+		"scope":                 {"openid email profile"},
+		"state":                 {state},
+		"code_challenge":        {oauth2.S256ChallengeFromVerifier(verifier)},
+		"code_challenge_method": {"S256"},
 	}.Encode(), http.StatusFound)
 }
 
@@ -76,9 +98,15 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	state := q.Get("state")
 	c, cerr := r.Cookie(googleStateCookie)
-	// The cookie is left to expire: the Redis nonce is one-shot, so it can't be replayed.
-	if state == "" || cerr != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 ||
-		!s.Cache.ConsumeGoogleState(r.Context(), state) {
+	if state == "" || cerr != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
+		fail()
+		return
+	}
+	// This browser's flow is ending either way: drop the cookie.
+	http.SetCookie(w, &http.Cookie{Name: googleStateCookie, Value: "", Path: "/auth/google/callback",
+		HttpOnly: true, Secure: !s.Sessions.Insecure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	verifier, ok := s.Cache.ConsumeGoogleState(r.Context(), state)
+	if !ok || s.googleBeforeSetup(r) { // no admin yet: checked after the state, so a stray hit costs no DB query
 		fail()
 		return
 	}
@@ -88,7 +116,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		RedirectURL:  s.BaseURL + "/auth/google/callback",
 		Endpoint:     oauth2.Endpoint{AuthURL: googleAuthURL, TokenURL: googleTokenURL},
 	}
-	tok, err := cfg.Exchange(r.Context(), q.Get("code"))
+	tok, err := cfg.Exchange(r.Context(), q.Get("code"), oauth2.VerifierOption(verifier))
 	if err != nil {
 		slog.Error("google token exchange", "err", err)
 		fail()

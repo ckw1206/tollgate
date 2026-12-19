@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"tollgate/core/llm"
@@ -26,7 +27,10 @@ func post(ctx context.Context, c *http.Client, url string, headers map[string]st
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, &llm.UpstreamError{Status: http.StatusBadGateway, Message: err.Error()}
+		// err names the full upstream URL: log it, keep it in Detail, and give
+		// callers and the spend record only a generic message.
+		slog.Warn("upstream request failed", "err", err)
+		return nil, llm.TransportError(err)
 	}
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()

@@ -59,13 +59,26 @@ type Provider interface {
 	Embed(ctx context.Context, m *Model, body []byte) (*Result, error)
 }
 
-// UpstreamError is a non-2xx (or unreachable) provider response.
+// UpstreamError is a non-2xx (or unreachable) provider response. Message is
+// what API clients and console users (via the spend record) see. Detail is the
+// raw transport error, which can name internal upstream hosts; it is for
+// server logs only and is deliberately left out of Error().
 type UpstreamError struct {
 	Status  int
 	Message string
+	Detail  string
 }
 
 func (e *UpstreamError) Error() string { return fmt.Sprintf("upstream %d: %s", e.Status, e.Message) }
+
+// TransportError wraps a failure to reach the upstream (dial, TLS, timeout,
+// token fetch) without putting the error text in the client message.
+func TransportError(err error) *UpstreamError {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &UpstreamError{Status: 504, Message: "upstream timeout", Detail: err.Error()}
+	}
+	return &UpstreamError{Status: 502, Message: "upstream unreachable", Detail: err.Error()}
+}
 
 // ErrBadRequest wraps request problems detected before calling upstream (unsupported features etc.).
 var ErrBadRequest = errors.New("bad request")
