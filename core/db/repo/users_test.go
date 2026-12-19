@@ -237,3 +237,51 @@ func TestUpdateUser_GoogleLinkedAndHasPassword(t *testing.T) {
 		t.Fatalf("unlink: %v %+v", err, v)
 	}
 }
+
+func TestDeletePendingUser(t *testing.T) {
+	s, g := newStore(t)
+	ctx := context.Background()
+	admin, _ := s.CreateUser(ctx, "admin@x.io", "A", "hunter22hunter22", "admin", g.ID)
+
+	// A pending sign-up is removed, playground sessions with it.
+	fresh, _ := s.CreatePendingUser(ctx, "fresh@x.io", "F")
+	if _, err := s.CreatePlaygroundSession(ctx, fresh.ID, "p", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePendingUser(ctx, fresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetUser(ctx, fresh.ID); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("still there: %v", err)
+	}
+	if err := s.DeletePendingUser(ctx, fresh.ID); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+
+	// Anyone not pending stays, even with no history at all.
+	if err := s.DeletePendingUser(ctx, admin.ID); !errors.Is(err, repo.ErrNotPending) {
+		t.Fatalf("active user: got %v, want ErrNotPending", err)
+	}
+	approved, _ := s.CreatePendingUser(ctx, "approved@x.io", "Ap")
+	no := false
+	if _, err := s.UpdateUser(ctx, approved.ID, repo.UserUpdate{Pending: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePendingUser(ctx, approved.ID); !errors.Is(err, repo.ErrNotPending) {
+		t.Fatalf("approved user: got %v, want ErrNotPending", err)
+	}
+
+	// Second guard: the foreign keys still refuse a pending account that somehow owns a key.
+	odd, _ := s.CreatePendingUser(ctx, "odd@x.io", "O")
+	if _, _, err := s.CreateKey(ctx, odd.ID, repo.KeyInput{Alias: "k", GroupID: g.ID, BudgetType: "unlimited"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePendingUser(ctx, odd.ID); !errors.Is(err, repo.ErrUserHasHistory) {
+		t.Fatalf("pending with key: got %v, want ErrUserHasHistory", err)
+	}
+	for _, u := range []*repo.User{admin, approved, odd} {
+		if _, err := s.GetUser(ctx, u.ID); err != nil {
+			t.Fatalf("%s must survive a refused delete: %v", u.Email, err)
+		}
+	}
+}

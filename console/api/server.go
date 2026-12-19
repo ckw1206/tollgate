@@ -56,7 +56,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		"GET " + p + "/users":              req(rbac.UsersRead, s.listUsers),
 		"POST " + p + "/users":             req(rbac.UsersWrite, s.createUser),
 		"PUT " + p + "/users/{id}":         req(rbac.UsersWrite, s.updateUser),
-		"DELETE " + p + "/users/{id}":      req(rbac.UsersWrite, s.disableUser),
+		"DELETE " + p + "/users/{id}":      req(rbac.UsersWrite, s.deleteUser),
 		"GET " + p + "/groups":             req(rbac.GroupsReadOwn, s.listGroups),
 		"POST " + p + "/groups":            req(rbac.GroupsWrite, s.createGroup),
 		"PUT " + p + "/groups/{id}":        req(rbac.GroupsWrite, s.updateGroup),

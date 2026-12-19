@@ -136,25 +136,29 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}{after, n})
 }
 
-// disableUser is the DELETE route: users are disabled, never removed, so their
-// spend history stays attributable.
-func (s *Server) disableUser(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	u, err := s.Store.GetUser(r.Context(), id)
+// deleteUser is the DELETE route. Only a pending account (a Google sign-up nobody
+// approved, which never had access) is removed; anyone else gets 409 and is disabled
+// instead (PUT disabled:true), so their spend, including playground spend not yet
+// flushed, stays attributable.
+func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
+	u, err := s.Store.GetUser(r.Context(), r.PathValue("id"))
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	if u.ID == auth.UserFrom(r.Context()).ID { // canonical, like updateUser
-		badRequest(w, "you can't disable yourself")
+		badRequest(w, "you can't delete yourself")
 		return
 	}
-	t := true
-	u, err = s.Store.UpdateUser(r.Context(), id, repo.UserUpdate{Disabled: &t})
-	if err != nil {
+	if err := s.Store.DeletePendingUser(r.Context(), u.ID); err != nil {
+		if errors.Is(err, repo.ErrNotPending) || errors.Is(err, repo.ErrUserHasHistory) {
+			api.WriteError(w, 409, "invalid_request_error", "not_deletable",
+				"only pending sign-ups can be deleted; disable this account instead")
+			return
+		}
 		storeErr(w, err)
 		return
 	}
-	s.audit(r, "user.disable", "users", id, nil, u)
+	s.audit(r, "user.delete", "users", u.ID, u, nil)
 	w.WriteHeader(204)
 }

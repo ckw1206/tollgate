@@ -22,6 +22,8 @@ var (
 	ErrConflict       = errors.New("already exists")
 	ErrInviteUnusable = errors.New("invite is expired, revoked, used, or bound to another email")
 	ErrAlreadySetUp   = errors.New("an account already exists")
+	ErrUserHasHistory = errors.New("user owns API keys or created invites")
+	ErrNotPending     = errors.New("user is not pending")
 )
 
 type Store struct {
