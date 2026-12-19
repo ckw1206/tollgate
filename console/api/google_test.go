@@ -61,6 +61,14 @@ func googleTenv(t *testing.T, userinfo string, google bool) (http.Handler, *repo
 	return auth.CSRF(base, mux), s, c, mr
 }
 
+// callbackReq is Google's redirect back to us, from the browser that started the flow
+// (it carries the state cookie googleStart set).
+func callbackReq(state string) *http.Request {
+	r := httptest.NewRequest("GET", "/auth/google/callback?code=***&state="+url.QueryEscape(state), nil)
+	r.AddCookie(&http.Cookie{Name: googleStateCookie, Value: state})
+	return r
+}
+
 func mustGroup(t *testing.T, s *repo.Store) *repo.Group {
 	t.Helper()
 	g, err := s.GetGroupByName(context.Background(), "default")
@@ -82,6 +90,14 @@ func TestGoogleStart(t *testing.T) {
 	if vals.Get("client_id") != "cid" || vals.Get("redirect_uri") != base+"/auth/google/callback" ||
 		vals.Get("response_type") != "code" || vals.Get("scope") != "openid email profile" || vals.Get("state") == "" {
 		t.Fatalf("params: %s", q)
+	}
+	// The state is bound to this browser by a cookie the callback checks.
+	var bound bool
+	for _, ck := range w.Result().Cookies() {
+		bound = bound || (ck.Name == googleStateCookie && ck.Value == vals.Get("state") && ck.HttpOnly)
+	}
+	if !bound {
+		t.Fatal("state cookie not set")
 	}
 	// The state nonce must be stored, one-shot.
 	if !c.ConsumeGoogleState(context.Background(), vals.Get("state")) {
@@ -130,7 +146,7 @@ func TestGoogleCallback(t *testing.T) {
 			}
 			before, _ := s.CountUsers(ctx)
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google/callback?code=***&state="+tc.state, nil))
+			h.ServeHTTP(w, callbackReq(tc.state))
 			if tc.want == "ok" {
 				if w.Code != 302 || w.Result().Header.Get("Location") != "/" {
 					t.Fatalf("got %d %v", w.Code, w.Result().Header)
@@ -163,12 +179,38 @@ func TestGoogleCallback(t *testing.T) {
 		}
 		for i, want := range []string{"/", "/login?error=google"} {
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google/callback?code=***&state=once", nil))
+			h.ServeHTTP(w, callbackReq("once"))
 			if w.Result().Header.Get("Location") != want {
 				t.Fatalf("attempt %d: got %s want %s", i, w.Result().Header.Get("Location"), want)
 			}
 		}
 	})
+}
+
+// Login CSRF: a valid state nonce from someone else's flow must not be accepted by a
+// browser that doesn't hold the matching state cookie.
+func TestGoogleCallback_StateBoundToBrowser(t *testing.T) {
+	for name, cookie := range map[string]string{"no cookie": "", "other browser": "someone-else"} {
+		t.Run(name, func(t *testing.T) {
+			h, s, c, _ := googleTenv(t, `{"email":"atk@x.io","email_verified":true,"name":"A"}`, true)
+			ctx := context.Background()
+			if err := c.SetGoogleState(ctx, "attacker-state", time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("GET", "/auth/google/callback?code=***&state=attacker-state", nil)
+			if cookie != "" {
+				r.AddCookie(&http.Cookie{Name: googleStateCookie, Value: cookie})
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 302 || w.Result().Header.Get("Location") != "/login?error=google" || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("got %d %v", w.Code, w.Result().Header)
+			}
+			if _, err := s.GetUserByEmail(ctx, "atk@x.io"); err == nil {
+				t.Fatal("a callback without the browser's state cookie created an account")
+			}
+		})
+	}
 }
 
 func TestGoogleUnconfigured(t *testing.T) {
@@ -214,7 +256,7 @@ func TestGoogleCallback_ExistingNotLinked(t *testing.T) {
 	u, _ := s.CreateUser(ctx, "member@x.io", "M", "hunter22hunter22", "member", mustGroup(t, s).ID)
 	_ = c.SetGoogleState(ctx, "st1", time.Minute)
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google/callback?code=***&state=st1", nil))
+	h.ServeHTTP(w, callbackReq("st1"))
 	if w.Code != 302 || !strings.HasPrefix(w.Result().Header.Get("Location"), "/link?token=") {
 		t.Fatalf("got %d %v", w.Code, w.Result().Header)
 	}
@@ -239,7 +281,7 @@ func TestGoogleCallback_AlreadyLinked(t *testing.T) {
 	}
 	_ = c.SetGoogleState(ctx, "st2", time.Minute)
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/auth/google/callback?code=***&state=st2", nil))
+	h.ServeHTTP(w, callbackReq("st2"))
 	if w.Code != 302 || w.Result().Header.Get("Location") != "/" {
 		t.Fatalf("got %d %v", w.Code, w.Result().Header)
 	}

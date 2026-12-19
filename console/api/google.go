@@ -1,6 +1,7 @@
 package consoleapi
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -31,6 +32,12 @@ type googleUserInfo struct {
 
 func (s *Server) googleEnabled() bool { return s.GoogleClientID != "" && s.GoogleClientSecret != "" }
 
+// googleStateCookie binds the OAuth state to the browser that started the flow. The
+// Redis nonce alone proves only that *someone* started it, so an attacker could send a
+// victim their own callback URL and sign the victim into the attacker's account (login
+// CSRF). Lax lets the cookie ride Google's top-level redirect back to us.
+const googleStateCookie = "tollgate_oauth_state"
+
 // googleStart redirects to Google's consent screen with a one-shot state nonce.
 func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 	if !s.googleEnabled() {
@@ -42,6 +49,8 @@ func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	http.SetCookie(w, &http.Cookie{Name: googleStateCookie, Value: state, Path: "/auth/google/callback",
+		HttpOnly: true, Secure: !s.Sessions.Insecure, SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	http.Redirect(w, r, googleAuthURL+"?"+url.Values{
 		"client_id":     {s.GoogleClientID},
 		"redirect_uri":  {s.BaseURL + "/auth/google/callback"},
@@ -66,7 +75,10 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := q.Get("state")
-	if state == "" || !s.Cache.ConsumeGoogleState(r.Context(), state) {
+	c, cerr := r.Cookie(googleStateCookie)
+	// The cookie is left to expire: the Redis nonce is one-shot, so it can't be replayed.
+	if state == "" || cerr != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 ||
+		!s.Cache.ConsumeGoogleState(r.Context(), state) {
 		fail()
 		return
 	}

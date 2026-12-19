@@ -45,6 +45,13 @@ func TestPendingWall(t *testing.T) {
 	if w := e.as("member@x.io", "PUT", "/console/api/v1/users/"+u2.ID, map[string]any{"pending": false}); w.Code != 403 {
 		t.Fatalf("member approve: %d %s", w.Code, w.Body)
 	}
+	// Pending is one-way: nobody can set it, not on others and not on themselves.
+	admin, _ := e.store.GetUserByEmail(ctx, "admin@x.io")
+	for _, target := range []string{u.ID, admin.ID} {
+		if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+target, map[string]any{"pending": true}); w.Code != 400 {
+			t.Fatalf("set pending on %s: %d %s", target, w.Code, w.Body)
+		}
+	}
 	// Audit records the approval without leaking secrets.
 	entries, _, _ := e.store.ListAudit(ctx, repo.AuditFilter{Action: "user.update", Limit: 50})
 	if len(entries) == 0 {
