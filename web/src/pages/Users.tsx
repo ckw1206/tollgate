@@ -23,6 +23,12 @@ export function userStatus(u: { pending: boolean; disabled: boolean }): 'pending
   return 'active'
 }
 
+// signInMethod: how the account can sign in, for the Users table.
+export function signInMethod(u: { has_password: boolean; google_linked: boolean }): string {
+  if (u.google_linked) return u.has_password ? 'Password + Google' : 'Google'
+  return 'Password'
+}
+
 const statusTone = { pending: 'warning', disabled: 'error', active: 'success' } as const
 
 export default function Users() {
@@ -72,6 +78,7 @@ export default function Users() {
           { head: 'Role', cell: (u) => u.role },
           { head: 'Group', cell: (u) => groupName(u.group_id) },
           { head: 'Models', cell: (u) => modelsText(u, groupOf(u)) },
+          { head: 'Sign-in', cell: (u) => signInMethod(u) },
           { head: 'Joined', cell: (u) => when(u.created_at) },
           { head: 'Status', cell: (u) => <Badge tone={statusTone[userStatus(u)]}>{userStatus(u)}</Badge> },
           {

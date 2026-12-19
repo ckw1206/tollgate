@@ -22,6 +22,8 @@ export interface User {
   group_id: string
   disabled: boolean
   pending: boolean
+  google_linked: boolean // signs in with Google without a password prompt
+  has_password: boolean // false for accounts created by Google sign-in until an admin sets one
   extra_models: string[] // granted on top of the group's; empty = none
   created_at: string
 }

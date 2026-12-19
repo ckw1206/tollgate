@@ -5,7 +5,8 @@ import { Button, ConfirmDialog, ErrorText, Field, inputCls, Modal, ModalFooter, 
 import { buildUserUpdateBody, extraModelOptions } from './modelOptions'
 
 // EditUserDialog: the one Edit action on a Users row (role, group, extra model grants,
-// enabled, password reset). Disabling an enabled user asks for confirmation first.
+// enabled, password reset, Google unlink). Disabling an enabled user, and unlinking
+// Google, ask for confirmation first.
 export default function EditUserDialog({ user, groups, onClose, onSaved }: { user: User; groups: Group[]; onClose: () => void; onSaved: () => void }) {
   const [role, setRole] = useState<Role>(user.role)
   const [group_id, setGroupId] = useState(user.group_id)
@@ -15,6 +16,7 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const [unlinking, setUnlinking] = useState(false)
   const label = useId()
   const models = useLoad<Model[]>('/console/api/v1/models')
   const group = groups.find((g) => g.id === group_id)
@@ -45,6 +47,22 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
     }
   }
 
+  // Unlink is its own PUT, not part of Save. Only a Google-only account sends the
+  // password typed above (the server refuses to unlink it otherwise); an account that
+  // has one keeps it.
+  const sendsPassword = !user.has_password
+  const canUnlink = !sendsPassword || password.length >= 12
+  const unlink = async () => {
+    setError('')
+    try {
+      await api(`/console/api/v1/users/${user.id}`, { method: 'PUT', body: sendsPassword ? { google_linked: false, password } : { google_linked: false } })
+      onSaved()
+    } catch (err) {
+      setError((err as Error).message)
+      throw err
+    }
+  }
+
   const submit = (e: FormEvent) => {
     e.preventDefault()
     void save().catch(() => undefined) // the error is shown in the dialog
@@ -52,7 +70,7 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
 
   return (
     <>
-      <Modal title={`Edit "${user.name || user.email}"`} onClose={() => { if (!confirming) onClose() }}>
+      <Modal title={`Edit "${user.name || user.email}"`} onClose={() => { if (!confirming && !unlinking) onClose() }}>
         <form onSubmit={submit} className="space-y-4">
           <Field label="Role">
             <select className={inputCls} value={role} onChange={(e) => setRole(e.target.value as Role)}>
@@ -92,6 +110,18 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
           <Field label="New password" hint="Optional. Leave blank to keep the current one.">
             <input className={inputCls} type="password" minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
+          {user.google_linked && (
+            <Field
+              label="Google sign-in"
+              hint={canUnlink
+                ? 'Linked: signs in with Google without a password. Unlinking asks for the password at the next Google sign-in.'
+                : 'Linked, and this account has no password. Enter a new password above to unlink.'}
+            >
+              <div className="mt-1">
+                <Button type="button" size="sm" variant="ghost" disabled={!canUnlink} onClick={() => setUnlinking(true)}>Unlink Google</Button>
+              </div>
+            </Field>
+          )}
           <ErrorText>{error}</ErrorText>
           <ModalFooter>
             <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
@@ -106,6 +136,15 @@ export default function EditUserDialog({ user, groups, onClose, onSaved }: { use
           confirm="Disable"
           onConfirm={save}
           onClose={() => setConfirming(false)}
+        />
+      )}
+      {unlinking && (
+        <ConfirmDialog
+          title={`Unlink Google from "${user.email}"?`}
+          body={`${sendsPassword ? 'The new password you entered is set, and their' : 'Their'} next Google sign-in asks for the account password before linking again. Other unsaved changes in this dialog are discarded. Sessions already signed in stay until they expire; disable the account to end them now.`}
+          confirm="Unlink"
+          onConfirm={unlink}
+          onClose={() => setUnlinking(false)}
         />
       )}
     </>
