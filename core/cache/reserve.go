@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -54,6 +55,20 @@ const (
 	reserveTPMField  = "tpm"
 )
 
+// errNegativeReservation guards the invariant every reservation relies on:
+// amounts are non-negative. A negative reservation makes a scope look
+// under-used (admitting requests past its cap) and lets Settle's
+// delete-at-zero drop other requests' live reservations, after which the
+// late settle re-adds a large positive amount and pins the scope.
+var errNegativeReservation = errors.New("reservation amounts must be non-negative")
+
+func checkAmounts(costNanos, tokens int64) error {
+	if costNanos < 0 || tokens < 0 {
+		return fmt.Errorf("%w: cost=%d tokens=%d", errNegativeReservation, costNanos, tokens)
+	}
+	return nil
+}
+
 // Reserve atomically adds an estimate to a scope's in-flight reservation and
 // returns the amount that was already reserved BEFORE this call, excluding the
 // estimate just added.
@@ -68,6 +83,9 @@ const (
 // reintroduce exactly the check-then-act race this exists to close. HINCRBY is
 // atomic, so concurrent reservers serialize on the key.
 func (c *Cache) Reserve(ctx context.Context, scope, id string, costNanos, tokens int64) (cost, tpm int64, err error) {
+	if err := checkAmounts(costNanos, tokens); err != nil {
+		return 0, 0, err
+	}
 	k := reserveKey(scope, id)
 	pipe := c.rdb.TxPipeline()
 	// HINCRBY returns the post-increment value; subtract this call's own
@@ -83,9 +101,13 @@ func (c *Cache) Reserve(ctx context.Context, scope, id string, costNanos, tokens
 
 // Release drops a reservation. Amounts are subtracted rather than the key being
 // deleted: other requests may hold reservations on the same scope, so deleting
-// would silently free their budget too. A negative result is clamped to zero by
-// SettleReservation/ReleaseReservation callers via Release's own guard below.
+// would silently free their budget too. Negative amounts are refused; a
+// stored total that an over-release drives below zero is read as zero by
+// hashInt.
 func (c *Cache) Release(ctx context.Context, scope, id string, costNanos, tokens int64) error {
+	if err := checkAmounts(costNanos, tokens); err != nil {
+		return err
+	}
 	if costNanos == 0 && tokens == 0 {
 		return nil
 	}
@@ -122,6 +144,10 @@ func (c *Cache) Release(ctx context.Context, scope, id string, costNanos, tokens
 // minutes, for a stream.
 //
 // Single Lua script so the deltas can't interleave with another Reserve.
+//
+// Deleting the key once both totals reach zero is only safe because every
+// reservation is non-negative (Reserve, Release and Settle refuse negative
+// amounts): a zero total then means nothing else is in flight on the scope.
 var settleScript = redis.NewScript(`
 local key = KEYS[1]
 local costDelta = tonumber(ARGV[1])
@@ -144,6 +170,9 @@ return {cost, tpm}
 // reconciliation — the request's real cost is committed to spend_nanos by the
 // recorder and deliberately not held here (see the note above).
 func (c *Cache) Settle(ctx context.Context, scope, id string, reservedCost, reservedTokens int64) error {
+	if err := checkAmounts(reservedCost, reservedTokens); err != nil {
+		return err
+	}
 	return settleScript.Run(ctx, c.rdb, []string{reserveKey(scope, id)},
 		-reservedCost, -reservedTokens, int64(reserveTTL/time.Second)).Err()
 }

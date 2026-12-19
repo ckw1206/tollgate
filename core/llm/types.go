@@ -11,8 +11,11 @@ type Usage struct {
 }
 
 // PromptTokens is what clients see as usage.prompt_tokens.
-func (u Usage) PromptTokens() int64 { return u.Input + u.CacheRead + u.CacheWrite }
-func (u Usage) Tokens() int64       { return u.PromptTokens() + u.Output }
+// Sums saturate rather than wrap (see satmath.go).
+func (u Usage) PromptTokens() int64 {
+	return SatAdd(SatAdd(nonNeg(u.Input), nonNeg(u.CacheRead)), nonNeg(u.CacheWrite))
+}
+func (u Usage) Tokens() int64 { return SatAdd(u.PromptTokens(), nonNeg(u.Output)) }
 
 type Prices struct {
 	InputMicros, OutputMicros         int64

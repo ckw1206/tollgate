@@ -77,6 +77,15 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, info *repo.AuthIn
 	estimate func() (int64, int64)) (*reservation, bool) {
 	now := s.Now()
 	estCost, estTokens := estimate()
+	// Estimates come from client input (max_tokens) through llm.Cost, which
+	// saturates rather than wraps. A negative value would still mean a bug
+	// upstream of here, and reserving it would admit requests past every cap,
+	// so refuse it rather than trust it.
+	if estCost < 0 || estTokens < 0 {
+		slog.Error("negative reservation estimate refused", "cost", estCost, "tokens", estTokens)
+		WriteError(w, 400, "invalid_request_error", "invalid_request", "request cannot be estimated")
+		return nil, false
+	}
 	res := &reservation{}
 
 	// release undoes everything reserved so far; used on any refusal path.
@@ -102,7 +111,7 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, info *repo.AuthIn
 			// EffectiveSpend treats an expired-but-unreset window as 0; the
 			// reservation is scoped to the same window for the same reason.
 			// committed + everything already held + this request's estimate.
-			if sc.limits.EffectiveSpend(now)+prior+estCost > sc.limits.BudgetNanos {
+			if llm.SatAdd(llm.SatAdd(max(sc.limits.EffectiveSpend(now), 0), max(prior, 0)), estCost) > sc.limits.BudgetNanos {
 				release()
 				WriteError(w, 429, "insufficient_quota", "budget_exceeded", sc.name+" budget exceeded")
 				return nil, false
@@ -131,7 +140,7 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, info *repo.AuthIn
 			}
 			// > not >=, matching the budget check: a request that lands exactly
 			// on the limit is allowed, since it does not exceed it.
-			if committed+prior+estTokens > int64(*sc.limits.TPMLimit) {
+			if llm.SatAdd(llm.SatAdd(max(committed, 0), max(prior, 0)), estTokens) > int64(*sc.limits.TPMLimit) {
 				release()
 				retry := strconv.FormatInt(60-now.Unix()%60, 10)
 				w.Header().Set("Retry-After", retry)
