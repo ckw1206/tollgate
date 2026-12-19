@@ -3,6 +3,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"tollgate/core/cache"
@@ -44,4 +45,25 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("POST /v1/embeddings", s.auth(http.HandlerFunc(s.embeddings)))
 	mux.Handle("GET /v1/models", s.auth(http.HandlerFunc(s.models)))
 	mux.HandleFunc("GET /health", s.health)
+}
+
+// RegisterRootAliases also serves the gateway routes without the /v1 prefix,
+// for clients configured with the bare site URL as their base URL (they call
+// {base}/models, {base}/chat/completions). GET /models is also the console's
+// Models page: a request with a bearer key, or one that doesn't accept HTML (an
+// API client), gets the API; a browser navigation gets page, even one carrying
+// a proxy's Basic auth.
+func (s *Server) RegisterRootAliases(mux *http.ServeMux, page http.Handler) {
+	mux.Handle("POST /chat/completions", s.auth(http.HandlerFunc(s.chat)))
+	mux.Handle("POST /embeddings", s.auth(http.HandlerFunc(s.embeddings)))
+	models := s.auth(http.HandlerFunc(s.models))
+	mux.HandleFunc("GET /models", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Authorization, Accept") // one URL, two representations
+		bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !bearer && strings.Contains(r.Header.Get("Accept"), "text/html") {
+			page.ServeHTTP(w, r)
+			return
+		}
+		models.ServeHTTP(w, r)
+	})
 }

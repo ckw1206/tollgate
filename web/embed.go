@@ -44,6 +44,13 @@ func Handler(fsys fs.FS) http.Handler {
 				return
 			}
 		}
+		// The POST-only root aliases of the gateway (see api.RegisterRootAliases):
+		// a wrong method gets a JSON error, not the console page.
+		if r.URL.Path == "/chat/completions" || r.URL.Path == "/embeddings" {
+			h.Set("Allow", "POST")
+			api.WriteError(w, 405, "invalid_request_error", "method_not_allowed", "use POST")
+			return
+		}
 		index, err := fs.ReadFile(fsys, "index.html")
 		if err != nil {
 			http.Error(w, "console not built: run `make web`", http.StatusServiceUnavailable)

@@ -391,7 +391,7 @@ export default function Docs() {
                   <li>Ask an admin for an API key. It's shown once.</li>
                 )}
                 <li>Export it: <Chip>export TOLLGATE_API_KEY=tg-…</Chip></li>
-                <li>Set your SDK's base URL to <Chip>{V1}</Chip> and call it like OpenAI.</li>
+                <li>Set your SDK's base URL to <Chip>{V1}</Chip> and call it like OpenAI. Tools set up with the bare <Chip>{origin}</Chip> work too: the endpoints are also served without <C>/v1</C>.</li>
               </ol>
               <p className="text-muted-foreground">
                 Model names are Tollgate's, not the provider's — use the <B>Name</B> column in <A to="#models">Your models</A>.
