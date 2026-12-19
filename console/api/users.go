@@ -81,6 +81,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "pending can only be cleared; disable the account instead")
 		return
 	}
+	// Unlinking is the only change allowed here: a link is made by the user proving the
+	// password during Google sign-in, never by an admin.
+	if in.GoogleLinked != nil && *in.GoogleLinked {
+		badRequest(w, "google_linked can only be cleared; users link by signing in with Google")
+		return
+	}
 	if in.GroupID != nil {
 		if _, err := s.Store.GetGroup(r.Context(), *in.GroupID); err != nil {
 			badRequest(w, "unknown group")
@@ -90,6 +96,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	before, err := s.Store.GetUser(r.Context(), id)
 	if err != nil {
 		storeErr(w, err)
+		return
+	}
+	// A Google-only account has no password: unlinking it would lock the user out, since
+	// the next Google sign-in asks for a password they don't have. Set one in the same
+	// request, or disable the account.
+	newPassword := in.Password != nil && *in.Password != ""
+	if in.GoogleLinked != nil && !*in.GoogleLinked && before.GoogleLinked && !before.HasPassword && !newPassword {
+		badRequest(w, "this account has no password; set one before unlinking Google, or disable it")
 		return
 	}
 	if !s.knownModels(w, r, in.ExtraModels, before.ExtraModels) {

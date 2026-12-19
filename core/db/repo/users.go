@@ -21,19 +21,21 @@ type User struct {
 	Disabled     bool      `json:"disabled"`
 	Pending      bool      `json:"pending"`
 	GoogleLinked bool      `json:"google_linked"`
+	HasPassword  bool      `json:"has_password"` // false for accounts created by Google sign-in until an admin sets one
 	ExtraModels  []string  `json:"extra_models"` // granted on top of the group's; empty = none
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type UserUpdate struct {
-	Name        *string   `json:"name"`
-	Role        *string   `json:"role"`
-	GroupID     *string   `json:"group_id"`
-	Disabled    *bool     `json:"disabled"`
-	Pending     *bool     `json:"pending"`
-	ExtraModels *[]string `json:"extra_models"`
-	Password    *string   `json:"password"` // absent or empty string = no change; non-empty is bcrypt(12)ed here, by the data layer
+	Name         *string   `json:"name"`
+	Role         *string   `json:"role"`
+	GroupID      *string   `json:"group_id"`
+	Disabled     *bool     `json:"disabled"`
+	Pending      *bool     `json:"pending"`
+	GoogleLinked *bool     `json:"google_linked"` // the console accepts only false (unlink); linking is the password-confirmed Google sign-in
+	ExtraModels  *[]string `json:"extra_models"`
+	Password     *string   `json:"password"` // absent or empty string = no change; non-empty is bcrypt(12)ed here, by the data layer
 }
 
 const userCols = `id, email, name, password_hash, role, group_id, disabled, pending, google_linked, extra_models, created_at, updated_at`
@@ -41,6 +43,7 @@ const userCols = `id, email, name, password_hash, role, group_id, disabled, pend
 func scanUser(r scanner) (*User, error) {
 	var u User
 	err := r.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.GroupID, &u.Disabled, &u.Pending, &u.GoogleLinked, &u.ExtraModels, &u.CreatedAt, &u.UpdatedAt)
+	u.HasPassword = u.PasswordHash != ""
 	return &u, notFound(err)
 }
 
@@ -58,7 +61,11 @@ func hashPassword(pw string) (string, error) {
 	return string(h), err
 }
 
+// CheckPassword is false for an account with no password (empty hash), whatever pw is.
 func CheckPassword(u *User, pw string) bool {
+	if u.PasswordHash == "" {
+		return false
+	}
 	return bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(pw)) == nil
 }
 
@@ -84,19 +91,15 @@ func createUser(ctx context.Context, q rowQuerier, email, name, password, role, 
 }
 
 // CreatePendingUser creates an account that must be approved before it can be used
-// (Google sign-in). The password is a random token nobody knows: these accounts can
-// never sign in with a password.
+// (Google sign-in). It has no password (empty hash, so CheckPassword is always false)
+// until an admin sets one: HasPassword tells the console it is Google-only.
 func (s *Store) CreatePendingUser(ctx context.Context, email, name string) (*User, error) {
-	h, err := hashPassword(RandomToken(32))
-	if err != nil {
-		return nil, err
-	}
 	u, err := scanUser(s.pool.QueryRow(ctx, `
 		INSERT INTO users (email, name, password_hash, role, group_id, pending, google_linked)
 		SELECT $1::text, $2::text, $3::text, 'member'::user_role, g.id, true, true FROM groups g
 		WHERE g.name = 'default'
 		RETURNING `+userCols,
-		strings.ToLower(strings.TrimSpace(email)), name, h))
+		strings.ToLower(strings.TrimSpace(email)), name, ""))
 	return u, conflict(err)
 }
 
@@ -187,8 +190,9 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UserUpdate) (*User
 			group_id = COALESCE($4::uuid, group_id),
 			disabled = COALESCE($5, disabled),
 			pending = COALESCE($8, pending),
+			google_linked = COALESCE($9, google_linked),
 			extra_models = COALESCE($6::text[], extra_models),
 			password_hash = COALESCE($7, password_hash),
 			updated_at = now()
-		WHERE id=$1 RETURNING `+userCols, id, in.Name, in.Role, in.GroupID, in.Disabled, in.ExtraModels, pw, in.Pending))
+		WHERE id=$1 RETURNING `+userCols, id, in.Name, in.Role, in.GroupID, in.Disabled, in.ExtraModels, pw, in.Pending, in.GoogleLinked))
 }

@@ -151,8 +151,8 @@ func TestCreatePendingUser(t *testing.T) {
 	if !u.Pending || u.Role != "member" || u.GroupID != g.ID || u.Email != "new@x.io" {
 		t.Fatalf("got %+v", u)
 	}
-	if repo.CheckPassword(u, "hunter22hunter22") {
-		t.Fatal("password must be a random token nobody knows")
+	if u.HasPassword || repo.CheckPassword(u, "hunter22hunter22") || repo.CheckPassword(u, "") {
+		t.Fatalf("a Google-created account has no usable password: %+v", u)
 	}
 	if _, err := s.CreatePendingUser(ctx, "new@x.io", "Dup"); !errors.Is(err, repo.ErrConflict) {
 		t.Fatalf("duplicate: %v", err)
@@ -218,5 +218,22 @@ func TestMarkGoogleLinked(t *testing.T) {
 	got, err := s.GetUserByEmail(ctx, "m@x.io")
 	if err != nil || !got.GoogleLinked {
 		t.Fatalf("after mark: %v %+v", err, got)
+	}
+}
+
+func TestUpdateUser_GoogleLinkedAndHasPassword(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	u, _ := s.CreatePendingUser(ctx, "g2@x.io", "G")
+	no, pw := false, "a-new-password-123"
+	v, err := s.UpdateUser(ctx, u.ID, repo.UserUpdate{Password: &pw})
+	if err != nil || !v.HasPassword || !v.GoogleLinked || !repo.CheckPassword(v, pw) {
+		t.Fatalf("set password: %v %+v", err, v)
+	}
+	if v, err = s.UpdateUser(ctx, u.ID, repo.UserUpdate{}); err != nil || !v.GoogleLinked {
+		t.Fatalf("absent must not change: %v %+v", err, v)
+	}
+	if v, err = s.UpdateUser(ctx, u.ID, repo.UserUpdate{GoogleLinked: &no}); err != nil || v.GoogleLinked {
+		t.Fatalf("unlink: %v %+v", err, v)
 	}
 }
