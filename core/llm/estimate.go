@@ -35,10 +35,16 @@ const defaultOutputTokens = 1024
 // max_tokens when set, else defaultOutputTokens.
 //
 // A client that sets max_tokens gets an exact reservation. That is the
-// intended way to make the cap bite precisely.
+// intended way to make the cap bite precisely. It is clamped to the model's
+// context window (when known) and to MaxOutputTokens: a model cannot emit more
+// than its context, and an unbounded client value must never reach Cost.
 func EstimateOutputTokens(req *ChatRequest, m *Model) int64 {
 	if req != nil && req.MaxTokens != nil && *req.MaxTokens > 0 {
-		return int64(*req.MaxTokens)
+		out := min(int64(*req.MaxTokens), MaxOutputTokens)
+		if m != nil && m.ContextWindow > 0 {
+			out = min(out, m.ContextWindow)
+		}
+		return out
 	}
 	// A model whose whole context is smaller than the default cannot emit the
 	// default; clamping keeps the estimate physically achievable.

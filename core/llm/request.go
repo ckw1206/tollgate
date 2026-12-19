@@ -43,6 +43,11 @@ type wirePart struct {
 	} `json:"image_url"`
 }
 
+// MaxOutputTokens bounds a client's max_tokens / max_completion_tokens. It is
+// far above any real model's output limit, and low enough that the
+// reservation estimate (tokens × price) stays well inside int64.
+const MaxOutputTokens = 1 << 24
+
 func ParseChatRequest(body []byte) (*ChatRequest, error) {
 	r := &ChatRequest{}
 	if err := json.Unmarshal(body, &r.Raw); err != nil {
@@ -72,6 +77,14 @@ func ParseChatRequest(body []byte) (*ChatRequest, error) {
 	}
 	r.Model, r.Stream, r.Temperature, r.TopP = w.Model, w.Stream, w.Temperature, w.TopP
 	r.IncludeUsage = w.StreamOptions != nil && w.StreamOptions.IncludeUsage
+	for _, f := range []struct {
+		name string
+		v    *int
+	}{{"max_tokens", w.MaxTokens}, {"max_completion_tokens", w.MaxCompletionTokens}} {
+		if f.v != nil && (*f.v < 0 || *f.v > MaxOutputTokens) {
+			return nil, fmt.Errorf("%s must be between 0 and %d", f.name, MaxOutputTokens)
+		}
+	}
 	r.MaxTokens = w.MaxCompletionTokens
 	if r.MaxTokens == nil {
 		r.MaxTokens = w.MaxTokens
