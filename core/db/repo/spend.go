@@ -45,7 +45,7 @@ type SpendFilter struct {
 	From, To               time.Time
 	GroupBy                string // hour | day | week | month | year | model | key | user | group | model,<granularity>
 	// RecentSpend only: case-insensitive substrings of the owner's email, the key's
-	// alias or prefix ("Playground"/"session" for key-less rows), and the model name.
+	// alias or prefix ("Playground" for key-less rows), and the model name.
 	Owner, Key, Model string
 }
 
@@ -625,7 +625,7 @@ func (s *Store) RecentSpend(ctx context.Context, f SpendFilter, limit int) ([]Sp
 		FROM (SELECT * FROM spend_logs `+spendWhere+`) l
 		LEFT JOIN api_keys k ON k.id = l.key_id JOIN users u ON u.id = l.user_id
 		WHERE strpos(lower(u.email), lower($7)) > 0 AND strpos(lower(l.model_name), lower($9)) > 0
-			AND (strpos(lower(COALESCE(k.alias, 'Playground')), lower($8)) > 0 OR strpos(lower(COALESCE(k.key_prefix, 'session')), lower($8)) > 0)
+			AND (strpos(lower(COALESCE(k.alias, 'Playground')), lower($8)) > 0 OR strpos(lower(COALESCE(k.key_prefix, '')), lower($8)) > 0)
 		ORDER BY l.created_at DESC, l.id DESC LIMIT $6`,
 		f.From, f.To, f.UserID, f.GroupID, f.KeyID, limit, f.Owner, f.Key, f.Model)
 	if err != nil {

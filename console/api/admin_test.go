@@ -444,9 +444,15 @@ func TestSpendRequests_Filters(t *testing.T) {
 	t0 := time.Now().Add(-48 * time.Hour)
 	var recs []repo.SpendRecord
 	for i, u := range []*repo.User{e.admin, e.member} {
-		_, k, _ := e.store.CreateKey(ctx, u.ID, repo.KeyInput{Alias: "key-" + u.Role, GroupID: e.group.ID, BudgetType: "unlimited"})
+		_, k, err := e.store.CreateKey(ctx, u.ID, repo.KeyInput{Alias: "key-" + u.Role, GroupID: e.group.ID, BudgetType: "unlimited"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for j, name := range []string{"gpt-mini", "claude-big"} {
-			m, _ := e.store.CreateModel(ctx, repo.ModelInput{Name: name + "-" + u.Role, Provider: "openai", UpstreamModel: name, Enabled: true, Extra: json.RawMessage(`{}`)})
+			m, err := e.store.CreateModel(ctx, repo.ModelInput{Name: name + "-" + u.Role, Provider: "openai", UpstreamModel: name, Enabled: true, Extra: json.RawMessage(`{}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
 			recs = append(recs, repo.SpendRecord{KeyID: k.ID, UserID: u.ID, GroupID: e.group.ID, ModelID: m.ID, ModelName: name,
 				Provider: "openai", CostNanos: 100, Status: "success", HTTPStatus: 200, CreatedAt: t0.Add(time.Duration(i*2+j) * 24 * time.Hour / 4)})
 		}
@@ -467,12 +473,17 @@ func TestSpendRequests_Filters(t *testing.T) {
 		"owner=member&model=gpt": 1,
 		"owner=nobody":           0,
 		"key=Playground":         0,
+		"key=session":            0, // key-less rows match "Playground" only, as the table shows them
 		"model=%25":              0, // literal, not a LIKE wildcard
 		"to=" + url.QueryEscape(t0.Add(7*time.Hour).UTC().Format(time.RFC3339)): 2, // time range
 	} {
 		if got := get("admin@x.io", q); len(got) != want {
 			t.Fatalf("admin %q: %d rows, want %d", q, len(got), want)
 		}
+	}
+	// Filters apply before the limit: the newest row is the member's, yet limit=1 finds the admin's.
+	if got := decodeInto[[]repo.SpendLog](t, e.as("admin@x.io", "GET", "/console/api/v1/spend/requests?limit=1&from="+from+"&owner=admin", nil)); len(got) != 1 || got[0].UserID != e.admin.ID {
+		t.Fatalf("limit=1 owner=admin: %+v", got)
 	}
 	// The key filter also matches the prefix shown under the alias.
 	all := get("admin@x.io", "")

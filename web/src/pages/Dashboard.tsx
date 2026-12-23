@@ -510,7 +510,7 @@ export default function Dashboard() {
           <input
             key={f.name}
             type="search"
-            aria-label={`Filter by ${f.label.toLowerCase()}`}
+            aria-label={`Filter by ${f.label}`}
             placeholder={f.label}
             className={controlCls + ' h-8 w-40 bg-background text-[13px]'}
             value={reqFilters[f.name]}
