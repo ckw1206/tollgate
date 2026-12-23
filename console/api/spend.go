@@ -12,20 +12,13 @@ import (
 	"tollgate/core/db/repo"
 )
 
-// spendFilter parses from/to (RFC3339, default the last 30 days), tz (the zone for time
-// buckets, default the server timezone) and the filters, scoped to the caller's own spend
-// without spend:read_all. ok is false once a 400 has been written.
+// spendFilter parses from/to (RFC3339, default the last 30 days) and the filters, scoped to
+// the caller's own spend without spend:read_all. ok is false once a 400 has been written.
 func spendFilter(w http.ResponseWriter, r *http.Request) (f repo.SpendFilter, ok bool) {
 	q := r.URL.Query()
 	now := time.Now()
 	f = repo.SpendFilter{From: now.AddDate(0, 0, -30), To: now.Add(time.Minute), GroupBy: q.Get("group_by"),
-		UserID: q.Get("user_id"), GroupID: q.Get("group_id"), KeyID: q.Get("key_id"), TZ: q.Get("tz")}
-	if f.TZ != "" {
-		if _, err := time.LoadLocation(f.TZ); err != nil || f.TZ == "Local" {
-			badRequest(w, "tz must be an IANA time zone")
-			return f, false
-		}
-	}
+		UserID: q.Get("user_id"), GroupID: q.Get("group_id"), KeyID: q.Get("key_id")}
 	for name, dst := range map[string]*time.Time{"from": &f.From, "to": &f.To} {
 		if v := q.Get(name); v != "" {
 			t, err := time.Parse(time.RFC3339, v)
@@ -50,6 +43,14 @@ func (s *Server) spend(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.GroupBy == "" {
 		f.GroupBy = "day"
+	}
+	// tz: the zone for time buckets (the viewer's), default the server timezone. Only checked
+	// here, so a zone this host lacks fails the charts but not the Recent requests list.
+	if f.TZ = r.URL.Query().Get("tz"); f.TZ != "" {
+		if _, err := time.LoadLocation(f.TZ); err != nil || f.TZ == "Local" {
+			badRequest(w, "tz must be an IANA time zone")
+			return
+		}
 	}
 	rows, err := s.Store.QuerySpend(r.Context(), f)
 	if errors.Is(err, repo.ErrGroupBy) {

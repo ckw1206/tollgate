@@ -584,8 +584,9 @@ func (s *Store) QuerySpend(ctx context.Context, f SpendFilter) ([]SpendRow, erro
 	// hour is counted whole, so it is exact when from and to are on an hour
 	// boundary or to is in the future (the current hour holds nothing after
 	// now). Console ranges are, in whole-hour zones; in :30/:45 zones the
-	// rollup side is off by that offset at the range edges. Until logs are first pruned, h is the hour
-	// after the first request ever, so recent ranges read logs only.
+	// rollup side is off by that offset at the range edges and at each bucket
+	// boundary. Until logs are first pruned, h is the hour after the first
+	// request ever, so recent ranges read logs only.
 	hourly := func(expr string) string { return strings.ReplaceAll(expr, "created_at", "hour_start") }
 	rows, err := s.pool.Query(ctx, `
 		WITH h AS (SELECT COALESCE(date_trunc('hour', min(created_at), 'UTC') + interval '1 hour', 'infinity') AS t FROM spend_logs),
