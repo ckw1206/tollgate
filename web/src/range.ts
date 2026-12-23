@@ -1,6 +1,6 @@
 // The unified time-range model for the Usage page (spec: admin-usage-dashboard, contract C4).
 // One dropdown value sets both the window and its bucket granularity. Bucket labels are
-// generated in the SERVER timezone and must match the SQL labels in core/db/repo/spend.go
+// generated in the viewer's zone, sent as tz= so they match the SQL labels in core/db/repo/spend.go
 // exactly: hour 'YYYY-MM-DDTHH24', day 'YYYY-MM-DD', week 'IYYY-\"W\"IW' (ISO, zero-padded),
 // month 'YYYY-MM', year 'YYYY'. All labels are lexicographically sortable within a granularity.
 
@@ -18,7 +18,7 @@ export const RANGES: { value: Range; label: string }[] = [
 ]
 
 export interface Span {
-  q: string // from=&to= as RFC3339 — the server accepts RFC3339
+  q: string // from=&to= as RFC3339 — the server accepts RFC3339 — and tz= for the buckets
   buckets: string[] // one C1 label per bucket in the window, ascending
   fromDay: string // YYYY-MM-DD, first day covered (custom DayInput wiring)
   toDay: string // YYYY-MM-DD, last day covered
@@ -208,7 +208,7 @@ export function spanOf(range: Range, pFrom: string | null, pTo: string | null, t
     phrase = a === b ? `on ${fmtDay(a)}` : `between ${fmtDay(a)} and ${fmtDay(b)}`
   }
   const buckets = bucketsFor(from, to, granularity, tz)
-  const q = new URLSearchParams({ from: new Date(from).toISOString(), to: new Date(to).toISOString() }).toString()
+  const q = new URLSearchParams({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), tz }).toString()
   return { q, buckets, fromDay: dayIn(from, tz), toDay: dayIn(to - 1, tz), label, phrase, granularity, groupBy: granularity, modelGroupBy: `model,${granularity}` }
 }
 

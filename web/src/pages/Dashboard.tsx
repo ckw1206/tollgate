@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { dash, fmtTokens, short, usd, when } from '../api'
+import { dash, fmtTokens, short, usd, viewZone, when } from '../api'
 import { useAuth } from '../auth'
 import { niceTicks, tickLabel, usdTickLabel } from '../chartTicks'
 import GetStarted from '../components/GetStarted'
@@ -349,7 +349,8 @@ export default function Dashboard() {
   }, [params, setParams])
 
   // The range lives in the URL (?range=90d; custom adds from/to days) and drives every panel.
-  const tz = me?.server.timezone || 'UTC'
+  // Days and hours follow the viewer's time zone (sidebar), like every other time.
+  const tz = viewZone()
   const rawRange = params.get('range')
   const range: Range = RANGES.find((r) => r.value === rawRange)?.value ?? '30d'
   const pFrom = params.get('from')
@@ -469,7 +470,7 @@ export default function Dashboard() {
         />
       </div>
       <div className="mb-6 flex flex-col gap-4">
-        <Panel title={`Spend per ${span.granularity}`} subtitle={`USD · ${span.label} · ${tz} time`}>
+        <Panel title={`Spend per ${span.granularity}`} subtitle={`USD · ${span.label}`}>
           <UsageChart rows={rows} buckets={span.buckets} granularity={span.granularity} empty={neverUsed ? 'No requests yet.' : 'No requests in this period.'} />
         </Panel>
         <TopModels rows={byModel.data?.rows ?? (byModel.error ? [] : null)} emptyText={neverUsed ? 'No models used yet.' : 'No requests in this period.'} span={span} granularity={span.granularity} can={admin} users={users.data} />

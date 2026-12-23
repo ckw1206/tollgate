@@ -195,7 +195,8 @@ export const fromMicros = (micros: number) => String(micros / 1e6)
 export const num = (s: string): number | null => (s.trim() === '' ? null : Number(s))
 // Console times show in the viewer's time zone, with the zone named. The pick lives in
 // localStorage['tollgate.tz'] (Time zone in the sidebar, per browser); with none, the browser's own
-// zone. Budget resets and the dashboard's day buckets still follow the server timezone (Settings).
+// zone. The dashboard's days and hours follow it too (tz= on /spend); budget resets keep the
+// server timezone (Settings).
 export const TZ_KEY = 'tollgate.tz'
 export const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 // Browsers omit UTC from their zone list, but it's a valid choice.
@@ -211,6 +212,8 @@ export const storedTz = () => {
   }
 }
 let viewTz: string | undefined = storedTz() || undefined
+// The zone console times show in: the pick, else the browser's.
+export const viewZone = () => viewTz ?? browserTz()
 export const setTimeZone = (tz: string) => {
   try {
     if (tz) localStorage.setItem(TZ_KEY, tz)

@@ -100,6 +100,11 @@ func TestSpend_MemberSeesOnlyOwn(t *testing.T) {
 	if w := e.as("member@x.io", "GET", "/console/api/v1/spend?group_by=hourly", nil); w.Code != 400 {
 		t.Fatalf("bad group_by: %d", w.Code)
 	}
+	for _, tz := range []string{"Mars/Olympus", "Local"} {
+		if w := e.as("member@x.io", "GET", "/console/api/v1/spend?tz="+tz, nil); w.Code != 400 {
+			t.Fatalf("bad tz %q: %d", tz, w.Code)
+		}
+	}
 }
 
 func TestSpendRequests_ScopedNewestFirstAndCapped(t *testing.T) {
