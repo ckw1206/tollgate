@@ -44,6 +44,9 @@ type SpendFilter struct {
 	UserID, GroupID, KeyID string
 	From, To               time.Time
 	GroupBy                string // hour | day | week | month | year | model | key | user | group | model,<granularity>
+	// RecentSpend only: case-insensitive substrings of the owner's email, the key's
+	// alias or prefix ("Playground" for key-less rows), and the model name.
+	Owner, Key, Model string
 }
 
 type SpendRow struct {
@@ -612,16 +615,19 @@ func (s *Store) QuerySpend(ctx context.Context, f SpendFilter) ([]SpendRow, erro
 
 // RecentSpend returns the newest logs in the filter, with the key's alias and prefix and the
 // owner's email. Key-less (playground) rows show up as the "Playground" key with a "session"
-// prefix. spend_logs is limited in a subquery first, so spendWhere's columns stay unambiguous.
+// prefix. spend_logs is scoped in a subquery first, so spendWhere's columns stay unambiguous;
+// the text filters apply to the joined columns, before the limit.
 func (s *Store) RecentSpend(ctx context.Context, f SpendFilter, limit int) ([]SpendLog, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT l.id, l.key_id, l.user_id, l.group_id, l.model_id, l.model_name, l.provider, l.input_tokens, l.output_tokens,
 			l.cache_read_tokens, l.cache_write_tokens, l.cost_nanos, l.latency_ms, l.status, l.http_status, COALESCE(l.error_message, ''), l.created_at, l.source,
 			COALESCE(k.alias, 'Playground'), COALESCE(k.key_prefix, 'session'), u.email
-		FROM (SELECT * FROM spend_logs `+spendWhere+` ORDER BY created_at DESC, id DESC LIMIT $6) l
+		FROM (SELECT * FROM spend_logs `+spendWhere+`) l
 		LEFT JOIN api_keys k ON k.id = l.key_id JOIN users u ON u.id = l.user_id
-		ORDER BY l.created_at DESC, l.id DESC`,
-		f.From, f.To, f.UserID, f.GroupID, f.KeyID, limit)
+		WHERE strpos(lower(u.email), lower($7)) > 0 AND strpos(lower(l.model_name), lower($9)) > 0
+			AND (strpos(lower(COALESCE(k.alias, 'Playground')), lower($8)) > 0 OR strpos(lower(COALESCE(k.key_prefix, '')), lower($8)) > 0)
+		ORDER BY l.created_at DESC, l.id DESC LIMIT $6`,
+		f.From, f.To, f.UserID, f.GroupID, f.KeyID, limit, f.Owner, f.Key, f.Model)
 	if err != nil {
 		return nil, err
 	}

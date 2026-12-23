@@ -24,6 +24,13 @@ const DEFAULT_VIEW: View = 'trend'
 const DEFAULT_METRIC: Metric = 'tokens'
 const SHOW = [10, 25, 50, 100]
 const SHOW_KEY = 'tollgate.recent'
+// Recent requests' text filters: server-side substring matches (owner gated like its column).
+type ReqFilters = { owner: string; key: string; model: string }
+const REQ_FILTERS: { name: keyof ReqFilters; label: string; perm?: string }[] = [
+  { name: 'owner', label: 'Owner', perm: 'spend:read_all' },
+  { name: 'key', label: 'API key' },
+  { name: 'model', label: 'Model' },
+]
 
 const ZERO_ROW: SpendRow = { bucket: '', requests: 0, input_tokens: 0, output_tokens: 0, cost_nanos: 0 }
 
@@ -362,7 +369,16 @@ export default function Dashboard() {
   const [show, setShow] = useState(storedShow)
   const daily = useLoad<Spend>(`/console/api/v1/spend?group_by=${span.groupBy}&${span.q}`)
   const byModel = useLoad<Spend>(`/console/api/v1/spend?group_by=model&${span.q}`)
-  const recent = useLoad<SpendLog[]>(`/console/api/v1/spend/requests?${span.q}&limit=${show}`)
+  // Recent requests' text filters, applied after a pause in typing; the range is the page's.
+  const [reqFilters, setReqFilters] = useState<ReqFilters>({ owner: '', key: '', model: '' })
+  const [applied, setApplied] = useState(reqFilters)
+  useEffect(() => {
+    const t = setTimeout(() => setApplied(reqFilters), 300)
+    return () => clearTimeout(t)
+  }, [reqFilters])
+  const reqQ = new URLSearchParams(Object.entries(applied).filter(([, v]) => v.trim()).map(([k, v]) => [k, v.trim()])).toString()
+  const filtered = reqQ !== ''
+  const recent = useLoad<SpendLog[]>(`/console/api/v1/spend/requests?${span.q}&limit=${show}${reqQ ? `&${reqQ}` : ''}`)
   // Older than the per-request logs: the list stops at the retention edge, the totals don't (#26).
   const retentionDays = me?.server.spend_retention_days ?? 0
   const pruned = beforeRetention(span.q, retentionDays)
@@ -489,9 +505,22 @@ export default function Dashboard() {
           </select>
         </label>
       </div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {REQ_FILTERS.filter((f) => !f.perm || can(f.perm)).map((f) => (
+          <input
+            key={f.name}
+            type="search"
+            aria-label={`Filter by ${f.label}`}
+            placeholder={f.label}
+            className={controlCls + ' h-8 w-40 bg-background text-[13px]'}
+            value={reqFilters[f.name]}
+            onChange={(e) => setReqFilters((p) => ({ ...p, [f.name]: e.target.value }))}
+          />
+        ))}
+      </div>
       <Table
         rows={recentRows}
-        empty="No requests in this period."
+        empty={filtered ? 'No matching requests.' : 'No requests in this period.'}
         rowKey={(l) => String(l.id)}
         rowLabel={(l) => `${l.model_name} at ${when(l.created_at)}`}
         expand={(l) => <DetailPanel items={requestDetail(l)} />}
@@ -532,7 +561,7 @@ export default function Dashboard() {
       />
       {!!recentRows?.length && requests !== null && (
         <p className="mt-2 text-xs text-muted-foreground">
-          Latest {recentRows.length} of {fmt.format(requests)} requests {span.phrase} · newest first
+          {filtered ? `Latest ${recentRows.length} matching requests ${span.phrase}` : `Latest ${recentRows.length} of ${fmt.format(requests)} requests ${span.phrase}`} · newest first
         </p>
       )}
       {pruned && (
