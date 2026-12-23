@@ -44,6 +44,8 @@ type SpendFilter struct {
 	UserID, GroupID, KeyID string
 	From, To               time.Time
 	GroupBy                string // hour | day | week | month | year | model | key | user | group | model,<granularity>
+	// QuerySpend only: the IANA zone for time buckets (the viewer's); "" is the server timezone.
+	TZ string
 	// RecentSpend only: case-insensitive substrings of the owner's email, the key's
 	// alias or prefix ("Playground" for key-less rows), and the model name.
 	Owner, Key, Model string
@@ -518,22 +520,23 @@ const spendScope = `($3 = '' OR user_id::text = $3) AND ($4 = '' OR group_id::te
 
 const spendWhere = `WHERE created_at >= $1 AND created_at < $2 AND ` + spendScope
 
-// spendDay buckets by calendar day in the server timezone.
-const spendDay = `to_char(created_at AT TIME ZONE (SELECT timezone FROM server_settings WHERE id=1), 'YYYY-MM-DD')`
+// Time buckets are in z.tz: SpendFilter.TZ, or the server timezone when it's empty.
+// spendDay buckets by calendar day.
+const spendDay = `to_char(created_at AT TIME ZONE z.tz, 'YYYY-MM-DD')`
 
-// spendHour buckets by hour in the server timezone (label: YYYY-MM-DDTHH, 24h).
+// spendHour buckets by hour (label: YYYY-MM-DDTHH, 24h).
 // HH24, not HH — Postgres 'HH' is a 12-hour clock and would wrap 17:05 to 05,
 // breaking both the C1 24-hour label and lexicographic sort order.
-const spendHour = `to_char(created_at AT TIME ZONE (SELECT timezone FROM server_settings WHERE id=1), 'YYYY-MM-DD"T"HH24')`
+const spendHour = `to_char(created_at AT TIME ZONE z.tz, 'YYYY-MM-DD"T"HH24')`
 
-// spendWeek buckets by ISO week in the server timezone (label: IYYY-Www, e.g. 2026-W42).
-const spendWeek = `to_char(created_at AT TIME ZONE (SELECT timezone FROM server_settings WHERE id=1), 'IYYY-"W"IW')`
+// spendWeek buckets by ISO week (label: IYYY-Www, e.g. 2026-W42).
+const spendWeek = `to_char(created_at AT TIME ZONE z.tz, 'IYYY-"W"IW')`
 
-// spendMonth buckets by month in the server timezone (label: YYYY-MM).
-const spendMonth = `to_char(created_at AT TIME ZONE (SELECT timezone FROM server_settings WHERE id=1), 'YYYY-MM')`
+// spendMonth buckets by month (label: YYYY-MM).
+const spendMonth = `to_char(created_at AT TIME ZONE z.tz, 'YYYY-MM')`
 
-// spendYear buckets by year in the server timezone (label: YYYY).
-const spendYear = `to_char(created_at AT TIME ZONE (SELECT timezone FROM server_settings WHERE id=1), 'YYYY')`
+// spendYear buckets by year (label: YYYY).
+const spendYear = `to_char(created_at AT TIME ZONE z.tz, 'YYYY')`
 
 var ErrGroupBy = errors.New("group_by must be hour, day, week, month, year, model, key, user, group, or model,<hour|day|week|month|year>")
 
@@ -581,23 +584,25 @@ func (s *Store) QuerySpend(ctx context.Context, f SpendFilter) ([]SpendRow, erro
 	// hour is counted whole, so it is exact when from and to are on an hour
 	// boundary or to is in the future (the current hour holds nothing after
 	// now). Console ranges are, in whole-hour zones; in :30/:45 zones the
-	// rollup side is off by that offset at the range edges. Until logs are first pruned, h is the hour
-	// after the first request ever, so recent ranges read logs only.
+	// rollup side is off by that offset at the range edges and at each bucket
+	// boundary. Until logs are first pruned, h is the hour after the first
+	// request ever, so recent ranges read logs only.
 	hourly := func(expr string) string { return strings.ReplaceAll(expr, "created_at", "hour_start") }
 	rows, err := s.pool.Query(ctx, `
-		WITH h AS (SELECT COALESCE(date_trunc('hour', min(created_at), 'UTC') + interval '1 hour', 'infinity') AS t FROM spend_logs)
+		WITH h AS (SELECT COALESCE(date_trunc('hour', min(created_at), 'UTC') + interval '1 hour', 'infinity') AS t FROM spend_logs),
+			z AS (SELECT COALESCE(NULLIF($6::text, ''), (SELECT timezone FROM server_settings WHERE id=1)) AS tz)
 		SELECT b, d, sum(n)::bigint, sum(i)::bigint, sum(o)::bigint, sum(c)::bigint FROM (
 			SELECT `+bucket+` AS b, `+day+` AS d, count(*) AS n,
 				sum(input_tokens + cache_read_tokens + cache_write_tokens) AS i, sum(output_tokens) AS o, sum(cost_nanos) AS c
-			FROM spend_logs, h WHERE created_at >= GREATEST($1, h.t) AND created_at < $2 AND `+spendScope+`
+			FROM spend_logs, h, z WHERE created_at >= GREATEST($1, h.t) AND created_at < $2 AND `+spendScope+`
 			GROUP BY b, d
 			UNION ALL
 			SELECT `+hourly(bucket)+`, `+hourly(day)+`, sum(requests),
 				sum(input_tokens + cache_read_tokens + cache_write_tokens), sum(output_tokens), sum(cost_nanos)
-			FROM spend_hourly, h WHERE hour_start >= $1 AND hour_start < LEAST($2, h.t) AND `+spendScope+`
+			FROM spend_hourly, h, z WHERE hour_start >= $1 AND hour_start < LEAST($2, h.t) AND `+spendScope+`
 			GROUP BY 1, 2
 		) x GROUP BY b, d ORDER BY d, b`,
-		f.From, f.To, f.UserID, f.GroupID, f.KeyID)
+		f.From, f.To, f.UserID, f.GroupID, f.KeyID, f.TZ)
 	if err != nil {
 		return nil, err
 	}

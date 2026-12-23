@@ -44,6 +44,14 @@ func (s *Server) spend(w http.ResponseWriter, r *http.Request) {
 	if f.GroupBy == "" {
 		f.GroupBy = "day"
 	}
+	// tz: the zone for time buckets (the viewer's), default the server timezone. Only checked
+	// here, so a zone this host lacks fails the charts but not the Recent requests list.
+	if f.TZ = r.URL.Query().Get("tz"); f.TZ != "" {
+		if _, err := time.LoadLocation(f.TZ); err != nil || f.TZ == "Local" {
+			badRequest(w, "tz must be an IANA time zone")
+			return
+		}
+	}
 	rows, err := s.Store.QuerySpend(r.Context(), f)
 	if errors.Is(err, repo.ErrGroupBy) {
 		badRequest(w, err.Error())

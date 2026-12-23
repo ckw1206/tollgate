@@ -193,19 +193,43 @@ export const fromNanos = (nanos: number) => String(nanos / 1e9)
 export const toMicros = (dollars: string) => Math.round(parseFloat(dollars || '0') * 1e6)
 export const fromMicros = (micros: number) => String(micros / 1e6)
 export const num = (s: string): number | null => (s.trim() === '' ? null : Number(s))
-// Console times show in the server timezone (Settings), with the zone named, so they agree with
-// the dashboard's day buckets and budget resets. AuthProvider sets it from /auth/me.
-let serverTz: string | undefined
-export const setServerTimezone = (tz: string | undefined) => {
-  serverTz = tz || undefined
+// Console times show in the viewer's time zone, with the zone named. The pick lives in
+// localStorage['tollgate.tz'] (Time zone in the sidebar, per browser); with none, the browser's own
+// zone. The dashboard's days and hours follow it too (tz= on /spend); budget resets keep the
+// server timezone (Settings).
+export const TZ_KEY = 'tollgate.tz'
+export const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+// Browsers omit UTC from their zone list, but it's a valid choice.
+export const TIME_ZONES = ['UTC', ...Intl.supportedValuesOf('timeZone').filter((z) => z !== 'UTC')]
+// The stored pick, or '' for the browser's zone (no pick, a zone this browser doesn't list, or
+// storage blocked).
+export const storedTz = () => {
+  try {
+    const v = localStorage.getItem(TZ_KEY) ?? ''
+    return TIME_ZONES.includes(v) ? v : ''
+  } catch {
+    return ''
+  }
+}
+let viewTz: string | undefined = storedTz() || undefined
+// The zone console times show in: the pick, else the browser's.
+export const viewZone = () => viewTz ?? browserTz()
+export const setTimeZone = (tz: string) => {
+  try {
+    if (tz) localStorage.setItem(TZ_KEY, tz)
+    else localStorage.removeItem(TZ_KEY)
+  } catch {
+    // storage blocked: the choice still applies for this page view
+  }
+  viewTz = tz || undefined
 }
 export const when = (iso: string | null | undefined) => {
   if (!iso) return '—'
   const d = new Date(iso)
   try {
-    return d.toLocaleString(undefined, { timeZone: serverTz, timeZoneName: 'short' })
+    return d.toLocaleString(undefined, { timeZone: viewTz, timeZoneName: 'short' })
   } catch {
-    // A zone Go accepts but this browser's Intl doesn't (e.g. "Local"): browser zone, still labelled.
+    // A stored zone this browser's Intl doesn't know: browser zone, still labelled.
     return d.toLocaleString(undefined, { timeZoneName: 'short' })
   }
 }
@@ -215,7 +239,7 @@ export const whenShort = (iso: string | null | undefined) => {
   const d = new Date(iso)
   const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' }
   try {
-    return d.toLocaleString(undefined, { ...opts, timeZone: serverTz })
+    return d.toLocaleString(undefined, { ...opts, timeZone: viewTz })
   } catch {
     return d.toLocaleString(undefined, opts)
   }

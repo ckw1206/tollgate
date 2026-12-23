@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiStream, fmtTokens, parseSSE, setServerTimezone, when } from './api'
+import { ApiError, apiStream, fmtTokens, parseSSE, setTimeZone, TZ_KEY, when } from './api'
 
 // A text/event-stream Response whose body arrives in the given chunks.
 const sseResponse = (chunks: string[]) =>
@@ -205,13 +205,24 @@ describe('fmtTokens', () => {
 })
 
 describe('when', () => {
-  afterEach(() => setServerTimezone(undefined))
-  it('formats in the server timezone and names it', () => {
-    setServerTimezone('Asia/Tokyo')
+  afterEach(() => {
+    setTimeZone('')
+    vi.unstubAllGlobals()
+  })
+  it('formats in the picked time zone and names it', () => {
+    setTimeZone('Asia/Tokyo')
     expect(when('2026-11-04T22:06:30Z')).toMatch(/11\/5\/2026, 7:06:30\sAM GMT\+9/)
   })
-  it('falls back to the browser zone when Intl rejects the server zone', () => {
-    setServerTimezone('Local')
+  it('falls back to the browser zone when Intl rejects the stored zone', () => {
+    setTimeZone('Local')
     expect(when('2026-11-04T22:06:30Z')).toMatch(/2026/)
+  })
+  it('remembers the pick and clears it for the browser zone', () => {
+    const m = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => m.set(k, v), removeItem: (k: string) => m.delete(k) })
+    setTimeZone('Asia/Tokyo')
+    expect(localStorage.getItem(TZ_KEY)).toBe('Asia/Tokyo')
+    setTimeZone('')
+    expect(localStorage.getItem(TZ_KEY)).toBeNull()
   })
 })

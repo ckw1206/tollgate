@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { api, sendWebhookTest } from '../api'
+import { api, sendWebhookTest, TIME_ZONES as zones } from '../api'
 import { useAuth } from '../auth'
 import { ICON_TYPES, iconFromFile } from '../icon'
 import { BrandIcon } from '../Layout'
@@ -7,9 +7,6 @@ import GlobalCap from '../components/GlobalCap'
 import { DEFAULT_HEADLINE, DEFAULT_TAGLINE } from '../components/LandingShell'
 import { Button, controlCls, ErrorText, Field, inputCls, PageHeader, useLoad } from '../components/ui'
 import type { Settings as S } from '../types'
-
-// Browsers omit UTC from their zone list, but it's the server default and a valid choice.
-const zones = ['UTC', ...Intl.supportedValuesOf('timeZone').filter((z) => z !== 'UTC')]
 
 export default function Settings() {
   const { can, refresh } = useAuth()

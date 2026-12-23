@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { dash, fmtTokens, short, usd, when } from '../api'
+import { dash, fmtTokens, short, usd, viewZone, when } from '../api'
 import { useAuth } from '../auth'
 import { niceTicks, tickLabel, usdTickLabel } from '../chartTicks'
 import GetStarted from '../components/GetStarted'
@@ -349,7 +349,8 @@ export default function Dashboard() {
   }, [params, setParams])
 
   // The range lives in the URL (?range=90d; custom adds from/to days) and drives every panel.
-  const tz = me?.server.timezone || 'UTC'
+  // Days and hours follow the viewer's time zone (sidebar), like every other time.
+  const tz = viewZone()
   const rawRange = params.get('range')
   const range: Range = RANGES.find((r) => r.value === rawRange)?.value ?? '30d'
   const pFrom = params.get('from')
@@ -598,7 +599,7 @@ const playground = (l: SpendLog) => l.source === 'playground'
 function requestDetail(l: SpendLog) {
   const n = (v: number) => fmt.format(v)
   return [
-    { label: 'Started (server time)', value: when(l.created_at) },
+    { label: 'Started', value: when(l.created_at) },
     { label: 'Started (UTC)', value: utc(l.created_at) },
     { label: 'Log ID', value: l.id },
     { label: 'Model', value: l.model_name },

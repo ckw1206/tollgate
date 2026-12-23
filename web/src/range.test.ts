@@ -21,7 +21,7 @@ describe('spanOf — unified range model', () => {
     expect(s.buckets.length).toBe(24)
     expect(s.buckets[0]).toBe('2026-10-13T12')
     expect(s.buckets[23]).toBe('2026-10-14T11')
-    expect(s.q).toBe('from=2026-10-13T16%3A00%3A00.000Z&to=2026-10-14T16%3A00%3A00.000Z')
+    expect(s.q).toBe('from=2026-10-13T16%3A00%3A00.000Z&to=2026-10-14T16%3A00%3A00.000Z&tz=America%2FNew_York')
   })
 
   it('24h across a spring-forward skips the nonexistent local hour', () => {

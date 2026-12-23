@@ -238,6 +238,32 @@ func TestQuerySpend_ModelDayInServerTimezone(t *testing.T) {
 	}
 }
 
+// A filter's TZ (the viewer's zone) wins over the server timezone for time buckets.
+func TestQuerySpend_TZOverridesServerTimezone(t *testing.T) {
+	f := newFixture(t, "unlimited")
+	ctx := context.Background()
+	st, _ := f.s.GetSettings(ctx)
+	st.Timezone = "Asia/Taipei" // UTC+8: 20:00Z is already Jan 2
+	if _, err := f.s.UpdateSettings(ctx, *st); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 1, 20, 0, 0, 0, time.UTC)
+	f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(100, at)})
+	span := repo.SpendFilter{From: at.Add(-time.Hour), To: at.Add(time.Hour)}
+	for tz, want := range map[string]string{"": "2026-01-02", "America/Denver": "2026-01-01"} {
+		q := span
+		q.GroupBy, q.TZ = "day", tz
+		rows, err := f.s.QuerySpend(ctx, q)
+		if err != nil || len(rows) != 1 || rows[0].Bucket != want {
+			t.Fatalf("tz %q: rows=%+v err=%v, want day %s", tz, rows, err, want)
+		}
+		q.GroupBy = "model"
+		if rows, err := f.s.QuerySpend(ctx, q); err != nil || len(rows) != 1 {
+			t.Fatalf("tz %q, group_by=model: rows=%+v err=%v", tz, rows, err)
+		}
+	}
+}
+
 func TestResetBudgets_OnlyDueWindows(t *testing.T) {
 	f := newFixture(t, "daily")
 	ctx := context.Background()
