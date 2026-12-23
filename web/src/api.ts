@@ -200,10 +200,12 @@ export const TZ_KEY = 'tollgate.tz'
 export const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 // Browsers omit UTC from their zone list, but it's a valid choice.
 export const TIME_ZONES = ['UTC', ...Intl.supportedValuesOf('timeZone').filter((z) => z !== 'UTC')]
-// The stored pick, or '' for the browser's zone (no pick, or storage blocked).
+// The stored pick, or '' for the browser's zone (no pick, a zone this browser doesn't list, or
+// storage blocked).
 export const storedTz = () => {
   try {
-    return localStorage.getItem(TZ_KEY) ?? ''
+    const v = localStorage.getItem(TZ_KEY) ?? ''
+    return TIME_ZONES.includes(v) ? v : ''
   } catch {
     return ''
   }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, NavLink, Outlet } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { browserTz, setTimeZone, storedTz, TIME_ZONES } from './api'
 import { useAuth } from './auth'
 import GateBar from './components/GateBar'
@@ -121,7 +121,7 @@ function Identity({ onSignOut, onNavigate, mode, setMode, tz, setTz }: {
         <span className="shrink-0">Time zone</span>
         <select className={controlCls + ' h-6 min-w-0 flex-1 bg-background text-[11px]'} value={tz} onChange={(e) => setTz(e.target.value)}>
           <option value="">Browser ({browserTz()})</option>
-          {(tz && !TIME_ZONES.includes(tz) ? [tz, ...TIME_ZONES] : TIME_ZONES).map((z) => (
+          {TIME_ZONES.map((z) => (
             <option key={z} value={z}>{z}</option>
           ))}
         </select>
@@ -156,6 +156,7 @@ export default function Layout() {
   // matchMedia listener could overwrite a pick made in the other.
   const [mode, setMode] = useTheme()
   const [tz, setTz] = useTimeZone()
+  const { pathname } = useLocation()
   useUnboot()
   if (!me) return null
   const items = nav.filter((n) => can(n.perm))
@@ -215,8 +216,9 @@ export default function Layout() {
       </aside>
       <main className="min-w-0 flex-1 p-4 md:p-8">
         <GateBar />
-        {/* Keyed by the time zone so a new pick re-renders every time on the page. */}
-        <Outlet key={tz} />
+        {/* A new zone pick remounts the page so its times redraw; not the Playground, which shows
+            no times and would lose its running streams and unsaved session. */}
+        <Outlet key={pathname.startsWith('/playground') ? undefined : tz} />
       </main>
     </div>
   )

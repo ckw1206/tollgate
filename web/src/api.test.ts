@@ -205,7 +205,10 @@ describe('fmtTokens', () => {
 })
 
 describe('when', () => {
-  afterEach(() => setTimeZone(''))
+  afterEach(() => {
+    setTimeZone('')
+    vi.unstubAllGlobals()
+  })
   it('formats in the picked time zone and names it', () => {
     setTimeZone('Asia/Tokyo')
     expect(when('2026-11-04T22:06:30Z')).toMatch(/11\/5\/2026, 7:06:30\sAM GMT\+9/)
@@ -221,6 +224,5 @@ describe('when', () => {
     expect(localStorage.getItem(TZ_KEY)).toBe('Asia/Tokyo')
     setTimeZone('')
     expect(localStorage.getItem(TZ_KEY)).toBeNull()
-    vi.unstubAllGlobals()
   })
 })

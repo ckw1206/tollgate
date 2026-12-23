@@ -469,7 +469,7 @@ export default function Dashboard() {
         />
       </div>
       <div className="mb-6 flex flex-col gap-4">
-        <Panel title={`Spend per ${span.granularity}`} subtitle={`USD · ${span.label}`}>
+        <Panel title={`Spend per ${span.granularity}`} subtitle={`USD · ${span.label} · ${tz} time`}>
           <UsageChart rows={rows} buckets={span.buckets} granularity={span.granularity} empty={neverUsed ? 'No requests yet.' : 'No requests in this period.'} />
         </Panel>
         <TopModels rows={byModel.data?.rows ?? (byModel.error ? [] : null)} emptyText={neverUsed ? 'No models used yet.' : 'No requests in this period.'} span={span} granularity={span.granularity} can={admin} users={users.data} />
