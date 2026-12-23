@@ -8,6 +8,7 @@ import (
 	"image"
 	pngenc "image/png"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -434,5 +435,58 @@ func TestSettings_LandingCopy(t *testing.T) {
 	l := decodeInto[map[string]any](t, e.raw("", "GET", "/auth/landing", nil))
 	if st.LandingHeadline != h || st.LandingTagline != tg || l["landing_headline"] != h || l["landing_tagline"] != tg || l["server_name"] != "Mine" {
 		t.Fatalf("round trip: %+v %v", st, l)
+	}
+}
+
+func TestSpendRequests_Filters(t *testing.T) {
+	e := newTenv(t)
+	ctx := context.Background()
+	t0 := time.Now().Add(-48 * time.Hour)
+	var recs []repo.SpendRecord
+	for i, u := range []*repo.User{e.admin, e.member} {
+		_, k, _ := e.store.CreateKey(ctx, u.ID, repo.KeyInput{Alias: "key-" + u.Role, GroupID: e.group.ID, BudgetType: "unlimited"})
+		for j, name := range []string{"gpt-mini", "claude-big"} {
+			m, _ := e.store.CreateModel(ctx, repo.ModelInput{Name: name + "-" + u.Role, Provider: "openai", UpstreamModel: name, Enabled: true, Extra: json.RawMessage(`{}`)})
+			recs = append(recs, repo.SpendRecord{KeyID: k.ID, UserID: u.ID, GroupID: e.group.ID, ModelID: m.ID, ModelName: name,
+				Provider: "openai", CostNanos: 100, Status: "success", HTTPStatus: 200, CreatedAt: t0.Add(time.Duration(i*2+j) * 24 * time.Hour / 4)})
+		}
+	}
+	if _, err := e.store.RecordSpend(ctx, recs); err != nil {
+		t.Fatal(err)
+	}
+	from := url.QueryEscape(t0.Add(-time.Hour).UTC().Format(time.RFC3339))
+	get := func(email, q string) []repo.SpendLog {
+		t.Helper()
+		return decodeInto[[]repo.SpendLog](t, e.as(email, "GET", "/console/api/v1/spend/requests?limit=100&from="+from+"&"+q, nil))
+	}
+	for q, want := range map[string]int{
+		"":                       4,
+		"owner=MEMBER":           2, // case-insensitive substring of the email
+		"key=key-adm":            2, // the alias
+		"model=claude":           2,
+		"owner=member&model=gpt": 1,
+		"owner=nobody":           0,
+		"key=Playground":         0,
+		"model=%25":              0, // literal, not a LIKE wildcard
+		"to=" + url.QueryEscape(t0.Add(7*time.Hour).UTC().Format(time.RFC3339)): 2, // time range
+	} {
+		if got := get("admin@x.io", q); len(got) != want {
+			t.Fatalf("admin %q: %d rows, want %d", q, len(got), want)
+		}
+	}
+	// The key filter also matches the prefix shown under the alias.
+	all := get("admin@x.io", "")
+	if got := get("admin@x.io", "key="+all[0].KeyPrefix); len(got) != 2 || got[0].KeyPrefix != all[0].KeyPrefix {
+		t.Fatalf("key prefix: %+v", got)
+	}
+	// A member's filters only narrow their own rows: never the admin's.
+	if got := get("member@x.io", "owner=admin"); len(got) != 0 {
+		t.Fatalf("member owner=admin: %+v", got)
+	}
+	if got := get("member@x.io", "key=key-admin&user_id="+e.admin.ID); len(got) != 0 {
+		t.Fatalf("member key=key-admin: %+v", got)
+	}
+	if got := get("member@x.io", "model=claude"); len(got) != 1 || got[0].UserID != e.member.ID {
+		t.Fatalf("member model=claude: %+v", got)
 	}
 }

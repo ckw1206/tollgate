@@ -58,13 +58,16 @@ func (s *Server) spend(w http.ResponseWriter, r *http.Request) {
 	api.WriteJSON(w, 200, map[string]any{"rows": rows})
 }
 
-// spendRequests: the newest requests in the range; limit is 10 when absent, else clamped to [1,100].
+// spendRequests: the newest requests in the range, narrowed by the owner, key and model text
+// filters (within the caller's scope); limit is 10 when absent, else clamped to [1,100].
 func (s *Server) spendRequests(w http.ResponseWriter, r *http.Request) {
 	f, ok := spendFilter(w, r)
 	if !ok {
 		return
 	}
-	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	q := r.URL.Query()
+	f.Owner, f.Key, f.Model = q.Get("owner"), q.Get("key"), q.Get("model")
+	limit, err := strconv.Atoi(q.Get("limit"))
 	if err != nil {
 		limit = 10
 	}
