@@ -598,7 +598,7 @@ const playground = (l: SpendLog) => l.source === 'playground'
 function requestDetail(l: SpendLog) {
   const n = (v: number) => fmt.format(v)
   return [
-    { label: 'Started (server time)', value: when(l.created_at) },
+    { label: 'Started', value: when(l.created_at) },
     { label: 'Started (UTC)', value: utc(l.created_at) },
     { label: 'Log ID', value: l.id },
     { label: 'Model', value: l.model_name },

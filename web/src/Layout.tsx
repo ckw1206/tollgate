@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
+import { browserTz, setTimeZone, storedTz, TIME_ZONES } from './api'
 import { useAuth } from './auth'
 import GateBar from './components/GateBar'
-import { Segmented, type Tab } from './components/ui'
+import { controlCls, Segmented, type Tab } from './components/ui'
 import { resolveMode, storedPref, THEME_KEY, type ThemePref } from './theme'
 import type { ServerInfo } from './types'
 
@@ -69,6 +70,17 @@ function useTheme(): [ThemePref, (m: ThemePref) => void] {
   return [mode, set]
 }
 
+// Time zone for console times: '' is the browser's zone (the default), anything else a pick
+// stored per browser (api.ts). One instance in Layout, shared by both Identity copies.
+function useTimeZone(): [string, (tz: string) => void] {
+  const [tz, setTz] = useState(storedTz)
+  const set = (z: string) => {
+    setTimeZone(z)
+    setTz(z)
+  }
+  return [tz, set]
+}
+
 export function Version({ server }: { server: ServerInfo }) {
   const tagged = server.version && server.version !== 'dev'
   return (
@@ -86,11 +98,13 @@ export function Version({ server }: { server: ServerInfo }) {
 // twice (CSS-hidden sidebar copy + mobile drawer), and per-instance state
 // would let the two copies disagree — and each would keep its own
 // matchMedia listener alive.
-function Identity({ onSignOut, onNavigate, mode, setMode }: {
+function Identity({ onSignOut, onNavigate, mode, setMode, tz, setTz }: {
   onSignOut: () => void
   onNavigate?: () => void
   mode: ThemePref
   setMode: (m: ThemePref) => void
+  tz: string
+  setTz: (tz: string) => void
 }) {
   const { me } = useAuth()
   if (!me) return null
@@ -103,6 +117,15 @@ function Identity({ onSignOut, onNavigate, mode, setMode }: {
         <span>Theme</span>
         <Segmented small label="Theme" value={mode} onChange={setMode} options={[{ value: 'system', label: 'System' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }]} />
       </div>
+      <label className="mt-2 flex items-center justify-between gap-2">
+        <span className="shrink-0">Time zone</span>
+        <select className={controlCls + ' h-6 min-w-0 flex-1 bg-background text-[11px]'} value={tz} onChange={(e) => setTz(e.target.value)}>
+          <option value="">Browser ({browserTz()})</option>
+          {(tz && !TIME_ZONES.includes(tz) ? [tz, ...TIME_ZONES] : TIME_ZONES).map((z) => (
+            <option key={z} value={z}>{z}</option>
+          ))}
+        </select>
+      </label>
       <NavLink
         to="/docs"
         onClick={onNavigate}
@@ -132,6 +155,7 @@ export default function Layout() {
   // sidebar): per-instance state would let them diverge, and each instance's
   // matchMedia listener could overwrite a pick made in the other.
   const [mode, setMode] = useTheme()
+  const [tz, setTz] = useTimeZone()
   useUnboot()
   if (!me) return null
   const items = nav.filter((n) => can(n.perm))
@@ -161,7 +185,7 @@ export default function Layout() {
             </button>
             {menu && (
               <div className="absolute right-0 top-10 z-40 w-64 border border-border bg-background p-4 shadow-dialog">
-                <Identity onSignOut={signOut} onNavigate={() => setMenu(false)} mode={mode} setMode={setMode} />
+                <Identity onSignOut={signOut} onNavigate={() => setMenu(false)} mode={mode} setMode={setMode} tz={tz} setTz={setTz} />
               </div>
             )}
           </div>
@@ -186,12 +210,13 @@ export default function Layout() {
           ))}
         </nav>
         <div className="hidden border-t border-sidebar-border px-4 py-3 md:block">
-          <Identity onSignOut={signOut} mode={mode} setMode={setMode} />
+          <Identity onSignOut={signOut} mode={mode} setMode={setMode} tz={tz} setTz={setTz} />
         </div>
       </aside>
       <main className="min-w-0 flex-1 p-4 md:p-8">
         <GateBar />
-        <Outlet />
+        {/* Keyed by the time zone so a new pick re-renders every time on the page. */}
+        <Outlet key={tz} />
       </main>
     </div>
   )
