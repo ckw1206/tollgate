@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/ckw1206/tollgate/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **console:** owner, key and model filters on Recent requests ([#89](https://github.com/ckw1206/tollgate/issues/89)) ([128e457](https://github.com/ckw1206/tollgate/commit/128e45752c387f504923aa5229e4110abf9ded3e))
+* **console:** time zone preference, defaulting to the browser's zone ([#91](https://github.com/ckw1206/tollgate/issues/91)) ([3dbdba9](https://github.com/ckw1206/tollgate/commit/3dbdba96d6e9a50659b1dd6d0da55b17d74a2e37))
+
 ## [0.9.0](https://github.com/ckw1206/tollgate/compare/v0.8.0...v0.9.0) (2026-12-19)
 
 
