@@ -85,7 +85,7 @@ func TestCreateUser_LowercasesAndHashes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Email != "kyle@example.com" || u.PasswordHash == "hunter22hunter22" {
+	if u.Email != "kyle@example.com" || u.PasswordHash == "hunter22hunter22" || u.Pending || u.GoogleLinked {
 		t.Fatalf("got %+v", u)
 	}
 	if !repo.CheckPassword(u, "hunter22hunter22") || repo.CheckPassword(u, "wrong") {
@@ -148,7 +148,7 @@ func TestCreatePendingUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !u.Pending || u.Role != "member" || u.GroupID != g.ID || u.Email != "new@x.io" {
+	if !u.Pending || !u.GoogleLinked || u.Role != "member" || u.GroupID != g.ID || u.Email != "new@x.io" {
 		t.Fatalf("got %+v", u)
 	}
 	if u.HasPassword || repo.CheckPassword(u, "hunter22hunter22") || repo.CheckPassword(u, "") {
@@ -156,17 +156,6 @@ func TestCreatePendingUser(t *testing.T) {
 	}
 	if _, err := s.CreatePendingUser(ctx, "new@x.io", "Dup"); !errors.Is(err, repo.ErrConflict) {
 		t.Fatalf("duplicate: %v", err)
-	}
-}
-
-func TestCreateUser_NotPending(t *testing.T) {
-	s, g := newStore(t)
-	u, err := s.CreateUser(context.Background(), "a@x.io", "A", "hunter22hunter22", "member", g.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.Pending {
-		t.Fatal("existing creation paths must stay active")
 	}
 }
 
@@ -183,28 +172,6 @@ func TestUpdateUser_Pending(t *testing.T) {
 	}
 	if v, err := s.UpdateUser(ctx, u.ID, repo.UserUpdate{Pending: &no}); err != nil || v.Pending {
 		t.Fatalf("clear: %v %+v", err, v)
-	}
-}
-
-func TestCreateUser_NotGoogleLinked(t *testing.T) {
-	s, g := newStore(t)
-	u, err := s.CreateUser(context.Background(), "a@x.io", "A", "hunter22hunter22", "member", g.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.GoogleLinked {
-		t.Fatal("password/invite/admin accounts start unlinked")
-	}
-}
-
-func TestCreatePendingUser_MarksLinked(t *testing.T) {
-	s, _ := newStore(t)
-	u, err := s.CreatePendingUser(context.Background(), "g@x.io", "G")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !u.GoogleLinked {
-		t.Fatal("Google-created accounts must be linked so re-sign-in skips the password wall")
 	}
 }
 

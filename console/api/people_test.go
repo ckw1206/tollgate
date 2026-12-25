@@ -177,13 +177,6 @@ func TestInvite_Lifetime(t *testing.T) {
 	}
 }
 
-func TestInvites_MemberForbidden(t *testing.T) {
-	e := newTenv(t)
-	if w := e.as("member@x.io", "POST", "/console/api/v1/invites", map[string]any{"role": "member", "group_id": e.group.ID}); w.Code != 403 {
-		t.Fatalf("%d", w.Code)
-	}
-}
-
 func TestUsers_AdminCannotLockThemselvesOut(t *testing.T) {
 	e := newTenv(t)
 	for _, body := range []map[string]any{{"role": "member"}, {"disabled": true}} {

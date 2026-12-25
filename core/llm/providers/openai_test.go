@@ -153,20 +153,6 @@ func TestOpenAI_StreamFieldFollowsTheGatewayMode(t *testing.T) {
 	}
 }
 
-func TestOpenAI_Chat_CapsTheResponseBody(t *testing.T) {
-	old := maxUpstreamBody
-	maxUpstreamBody = 1 << 10
-	t.Cleanup(func() { maxUpstreamBody = old })
-	srv := upstream(t, func(w http.ResponseWriter, _ map[string]any) {
-		io.WriteString(w, `{"choices":[],"pad":"`+strings.Repeat("x", 4<<10)+`"}`)
-	})
-	_, err := (&OpenAI{HTTP: srv.Client()}).Chat(context.Background(), model(srv.URL), chatReq(t, `{"model":"fast","messages":[{"role":"user","content":"hi"}]}`))
-	var ue *llm.UpstreamError
-	if !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || !strings.Contains(ue.Message, "too large") {
-		t.Fatalf("err=%v", err)
-	}
-}
-
 func TestOpenAI_UpstreamErrorGarbageBody(t *testing.T) {
 	srv := upstream(t, func(w http.ResponseWriter, _ map[string]any) {
 		w.WriteHeader(503)

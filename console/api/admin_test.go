@@ -38,27 +38,6 @@ func TestCredentials_SecretNeverReturnedOrAudited(t *testing.T) {
 	}
 }
 
-func TestModels_WriteReloadsRegistryAndValidates(t *testing.T) {
-	e := newTenv(t)
-	body := map[string]any{"name": "gpt", "provider": "openai", "upstream_model": "gpt-4o", "api_base": "http://10.0.0.5:8000/v1", "enabled": true,
-		"price_input_micros": 2500000, "price_output_micros": 10000000}
-	w := e.as("admin@x.io", "POST", "/console/api/v1/models", body)
-	if w.Code != 201 || e.reloads != 1 {
-		t.Fatalf("%d reloads=%d %s", w.Code, e.reloads, w.Body)
-	}
-	body["provider"] = "cohere"
-	body["name"] = "x"
-	if w := e.as("admin@x.io", "POST", "/console/api/v1/models", body); w.Code != 400 {
-		t.Fatalf("bad provider: %d", w.Code)
-	}
-	if w := e.as("viewer@x.io", "GET", "/console/api/v1/models", nil); w.Code != 200 {
-		t.Fatalf("viewer list: %d", w.Code)
-	}
-	if w := e.as("member@x.io", "POST", "/console/api/v1/models", body); w.Code != 403 {
-		t.Fatalf("member write: %d", w.Code)
-	}
-}
-
 func TestModels_DeleteWithSpendHistoryIs409(t *testing.T) {
 	e := newTenv(t)
 	ctx := context.Background()

@@ -62,6 +62,7 @@ func TestCredentials_ProviderEndpointValidation(t *testing.T) {
 	}
 	for name, bad := range map[string]map[string]any{
 		"no name":               {"name": ""},
+		"unknown provider":      {"provider": "cohere"},
 		"no upstream model":     {"upstream_model": ""},
 		"negative input price":  {"price_input_micros": -1},
 		"negative output price": {"price_output_micros": -1},

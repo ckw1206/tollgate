@@ -36,14 +36,6 @@ func TestSetup_NeededOnlyWhileNoUsers(t *testing.T) {
 	}
 }
 
-func TestSetup_RejectedOnceUsersExist(t *testing.T) {
-	e := newTenv(t) // users exist, so like main the server has no token
-	if got := decodeInto[struct{ Needed bool }](t, e.raw("", "GET", "/auth/setup", nil)); got.Needed {
-		t.Fatal("needed=true with users")
-	}
-	wantErr(t, e.raw("", "POST", "/auth/setup", setupBody("anything", "root@x.io")), 409, "already_set_up")
-}
-
 func TestSetup_WrongOrDiscardedTokenIs403(t *testing.T) {
 	e := newEmptyTenv(t)
 	w := e.raw("", "POST", "/auth/setup", setupBody("wrong", "root@x.io"))

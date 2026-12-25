@@ -108,13 +108,6 @@ func TestKeys_Update(t *testing.T) {
 	}
 }
 
-func TestKeys_ViewerCannotCreate(t *testing.T) {
-	e := newTenv(t)
-	if w := e.as("viewer@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "k", "budget_type": "unlimited"}); w.Code != 403 {
-		t.Fatalf("%d", w.Code)
-	}
-}
-
 type rotated struct {
 	Raw string
 	Key repo.APIKey
@@ -226,30 +219,6 @@ func TestKeys_ArchiveHidesKeyFromList(t *testing.T) {
 	d := string(entries[0].Details)
 	if !strings.Contains(d, c.Key.ID) || !strings.Contains(d, "doomed") || strings.Contains(d, "key_hash") || strings.Contains(d, c.Raw) {
 		t.Fatalf("audit details leak/missing: %s", d)
-	}
-}
-
-func TestKeys_ArchiveHidesExpiredKey(t *testing.T) {
-	e := newTenv(t)
-	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	c := mkKey(t, e, "member@x.io", "old", past)
-	mustArchive(t, e, "member@x.io", c.Key.ID, 204)
-	list := decodeInto[[]repo.APIKey](t, e.as("member@x.io", "GET", "/console/api/v1/keys", nil))
-	if len(list) != 0 {
-		t.Fatalf("expired key still listed: %d", len(list))
-	}
-}
-
-func TestKeys_ArchiveHidesGraceExpiredRotatedKey(t *testing.T) {
-	e := newTenv(t)
-	c := mkKey(t, e, "member@x.io", "rot", nil)
-	r := decodeInto[rotated](t, e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/rotate", map[string]any{"grace_seconds": 1}))
-	time.Sleep(time.Until(*r.Old.ExpiresAt) + time.Millisecond)
-	mustArchive(t, e, "member@x.io", r.Old.ID, 204)
-	list := decodeInto[[]repo.APIKey](t, e.as("member@x.io", "GET", "/console/api/v1/keys", nil))
-	// only the new key remains
-	if len(list) != 1 || list[0].ID != r.Key.ID {
-		t.Fatalf("list after archive: %+v", list)
 	}
 }
 

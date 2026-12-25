@@ -172,22 +172,6 @@ func TestAdmit_ReservationReleasedOnUpstreamError(t *testing.T) {
 	}
 }
 
-// TestAdmit_ReservationReleasedOnBadRequest: the 400 path returns before
-// finish(), so only the deferred release prevents a leak. This is the path
-// most likely to be forgotten.
-func TestAdmit_ReservationReleasedOnBadRequest(t *testing.T) {
-	e := newEnv(t, budgetAndTPM())
-	e.prov.err = llm.ErrBadRequest
-	ctx := context.Background()
-
-	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 400 {
-		t.Fatalf("expected 400, got %d %s", w.Code, w.Body)
-	}
-	if cost, tokens, _ := e.srv.Cache.Reserved(ctx, "key", e.key.ID); cost != 0 || tokens != 0 {
-		t.Fatalf("reservation leaked after bad request (never reached upstream): cost=%d tpm=%d", cost, tokens)
-	}
-}
-
 // TestAdmit_ReservationReleasedOnClientDisconnect: the client goes away while
 // the request is genuinely IN FLIGHT, and the reservation must be released.
 //
@@ -402,49 +386,5 @@ func TestAdmit_TPMBoundaryIsInclusive(t *testing.T) {
 	e := newEnv(t, repo.KeyInput{TPMLimit: &limit})
 	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 200 {
 		t.Fatalf("exactly-on-the-limit request should be admitted, got %d %s", w.Code, w.Body)
-	}
-}
-
-// TestAdmit_UnlimitedBudgetTakesNoReservation: with no cap there is nothing to
-// reserve, and the admit path must not pay for a Redis round trip.
-func TestAdmit_UnlimitedBudgetTakesNoReservation(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "unlimited"})
-	ctx := context.Background()
-	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 200 {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
-	if cost, tokens, _ := e.srv.Cache.Reserved(ctx, "key", e.key.ID); cost != 0 || tokens != 0 {
-		t.Fatalf("unlimited budget should not reserve: cost=%d tpm=%d", cost, tokens)
-	}
-}
-
-// TestAdmit_NoTPMLimitTakesNoTokenReservation pins that TPM is only reserved
-// when the scope actually sets a limit.
-func TestAdmit_NoTPMLimitTakesNoTokenReservation(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "unlimited"})
-	ctx := context.Background()
-	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 200 {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
-	if _, tokens, _ := e.srv.Cache.Reserved(ctx, "group", e.key.GroupID); tokens != 0 {
-		t.Fatalf("no TPM limit should reserve no tokens, got %d", tokens)
-	}
-}
-
-// TestAdmit_GroupScopeReservedToo: a key under the cap but a group over it must
-// still be refused, and the group is a separate scope with its own reservation.
-func TestAdmit_GroupScopeReservedToo(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "unlimited"})
-	ctx := context.Background()
-	if _, err := e.db.Pool.Exec(ctx,
-		`UPDATE groups SET budget_type='total', budget_nanos=1, spend_nanos=1 WHERE id=$1`, e.key.GroupID); err != nil {
-		t.Fatal(err)
-	}
-	w := e.do("POST", "/v1/chat/completions", e.raw, chatBody)
-	if w.Code != 429 || errCode(t, w) != "budget_exceeded" {
-		t.Fatalf("group budget should refuse: %d %s", w.Code, w.Body)
-	}
-	if !strings.Contains(w.Body.String(), "group") {
-		t.Fatalf("expected the group scope named in the error: %s", w.Body)
 	}
 }

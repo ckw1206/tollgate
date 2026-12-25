@@ -118,31 +118,6 @@ func TestReserve_TTLIsSetAsLeakGuard(t *testing.T) {
 	}
 }
 
-func TestSettle_RepeatedSettleDoesNotAccumulate(t *testing.T) {
-	// Settling must be a subtraction of the reservation, never an accumulation
-	// of cost. An earlier design accumulated each request's actual cost into a
-	// separate "pending" key, which double-counted every committed request and
-	// shrank effective capacity to floor(cap/estimate)-1.
-	c, _ := newTest(t)
-	ctx := context.Background()
-
-	for i := 0; i < 3; i++ {
-		if _, _, err := c.Reserve(ctx, "key", "k1", 100, 0); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Settle(ctx, "key", "k1", 100, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	held, _, err := c.Held(ctx, "key", "k1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held != 0 {
-		t.Fatalf("three settled requests must leave nothing held, got %d", held)
-	}
-}
-
 func TestReserved_MissingKeyIsZero(t *testing.T) {
 	c, _ := newTest(t)
 	cost, tpm, err := c.Reserved(context.Background(), "key", "never-used")

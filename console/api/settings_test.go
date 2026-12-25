@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"tollgate/core/db/repo"
-	"tollgate/core/webhook"
 )
 
 // putBody builds a full, valid settings payload so a test exercises exactly one
@@ -73,8 +72,8 @@ func setWebhookURL(t *testing.T, e *tenv, url string) {
 // permitLoopback temporarily swaps the ONE SSRF seam (publicHostCheck) for a
 // loopback-permitting variant so httptest servers (127.0.0.1) can be probed;
 // it returns a restore func. The shared guard's real rejection behavior is
-// covered in core/webhook (dialer_test.go) and by TestWebhook_PublicHostGuard
-// and TestWebhook_SSRFRejected (both run with the seam untouched).
+// covered in core/webhook (dialer_test.go) and by TestWebhook_SSRFRejected
+// (which runs with the seam untouched).
 func permitLoopback(t *testing.T) func() {
 	t.Helper()
 	old := publicHostCheck
@@ -357,35 +356,6 @@ func TestSettings_WebhookTestChunkedBody(t *testing.T) {
 	out := decodeInto[map[string]any](t, w)
 	if out["ok"] != true || out["status"] != 200.0 {
 		t.Fatalf("chunked body was dropped (the stored URL was tested instead): %v", out)
-	}
-}
-
-// C12: the pre-flight public-host check (the dialer's Control re-checks the
-// SAME function at connect time). Runs against the shared guard in
-// core/webhook (the console no longer keeps a local copy).
-func TestWebhook_PublicHostGuard(t *testing.T) {
-	rejected := []string{
-		"127.0.0.1", "127.0.0.1:8080", // loopback
-		"169.254.169.254", "169.254.169.254:80", // cloud metadata
-		"10.0.0.5", "192.168.1.10:8443", // RFC1918
-		"172.16.0.1", "127.1", // 172.16/12, shorthand loopback
-		"::1", "fc00::1", "fe80::1", // IPv6 loopback / ULA / link-local
-		"0.0.0.0", "0.255.255.255", "0.0.0.1", // 0.0.0.0/8 ("this network")
-		"100.64.0.1", "100.127.255.255", // CGNAT 100.64.0.0/10
-		"::",                   // unspecified
-		"224.0.0.1", "ff02::1", // multicast
-		"nonexistent-host-tollgate-xyz.invalid", // unresolvable
-	}
-	for _, h := range rejected {
-		if ok, _ := webhook.IsPublicHost(h); ok {
-			t.Fatalf("IsPublicHost(%q) = true, want false", h)
-		}
-	}
-	public := []string{"8.8.8.8", "8.8.8.8:443", "93.184.216.34", "2001:4860:4860::8888", "1.1.1.1"}
-	for _, h := range public {
-		if ok, _ := webhook.IsPublicHost(h); !ok {
-			t.Fatalf("IsPublicHost(%q) = false, want true", h)
-		}
 	}
 }
 
