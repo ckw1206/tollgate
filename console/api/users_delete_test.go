@@ -81,6 +81,9 @@ func TestUsers_DisableEnable(t *testing.T) {
 	if w := e.as("member@x.io", "GET", "/auth/me", nil); w.Code != 401 {
 		t.Fatalf("me while disabled: %d", w.Code)
 	}
+	if w := e.raw("", "POST", "/auth/login", map[string]string{"email": "member@x.io", "password": "hunter22hunter22"}); w.Code != 401 || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("sign-in while disabled: %d %s", w.Code, w.Body)
+	}
 	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+e.member.ID, map[string]any{"disabled": false}); w.Code != 200 {
 		t.Fatalf("enable: %d %s", w.Code, w.Body)
 	}
@@ -90,6 +93,13 @@ func TestUsers_DisableEnable(t *testing.T) {
 	delete(e.cookies, "member@x.io") // sign in again
 	if w := e.as("member@x.io", "GET", "/auth/me", nil); w.Code != 200 {
 		t.Fatalf("me after a fresh sign-in: %d", w.Code)
+	}
+	// Only disabling ends sessions: saving the row with disabled:false doesn't.
+	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+e.member.ID, map[string]any{"disabled": false}); w.Code != 200 {
+		t.Fatalf("no-op enable: %d %s", w.Code, w.Body)
+	}
+	if w := e.as("member@x.io", "GET", "/auth/me", nil); w.Code != 200 {
+		t.Fatalf("a no-op enable signed the user out: %d", w.Code)
 	}
 	if w := e.as("viewer@x.io", "PUT", "/console/api/v1/users/"+e.member.ID, map[string]any{"disabled": true}); w.Code != 403 {
 		t.Fatalf("viewer disable: %d", w.Code)

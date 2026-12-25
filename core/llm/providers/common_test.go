@@ -131,6 +131,11 @@ func TestChat_CapsTheResponseBodyForEveryProvider(t *testing.T) {
 				&llm.Model{Provider: "google", UpstreamModel: "x", APIBase: srv.URL + "/v1beta", CredentialKind: "api_key", Secret: []byte("k")}, req(t, body))
 			return err
 		},
+		"openai": func() error {
+			_, err := (&OpenAI{HTTP: srv.Client()}).Chat(context.Background(),
+				&llm.Model{Provider: "openai", UpstreamModel: "x", APIBase: srv.URL, Secret: []byte("k")}, req(t, body))
+			return err
+		},
 	} {
 		var ue *llm.UpstreamError
 		if err := call(); !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || !strings.Contains(ue.Message, "too large") {

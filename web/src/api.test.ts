@@ -1,18 +1,100 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiStream, fmtTokens, parseSSE, setTimeZone, TZ_KEY, when } from './api'
+import { api, ApiError, apiStream, fmtTokens, fromMicros, fromNanos, num, parseSSE, safePath, setTimeZone, toMicros, toNanos, TZ_KEY, usd, viewZone, when, whenShort } from './api'
 
 // A text/event-stream Response whose body arrives in the given chunks.
-const sseResponse = (chunks: string[]) =>
+const sseResponse = (chunks: (string | Uint8Array)[]) =>
   new Response(
     new ReadableStream<Uint8Array>({
       start(controller) {
         const enc = new TextEncoder()
-        for (const c of chunks) controller.enqueue(enc.encode(c))
+        for (const c of chunks) controller.enqueue(typeof c === 'string' ? enc.encode(c) : c)
         controller.close()
       },
     }),
     { status: 200, headers: { 'content-type': 'text/event-stream' } },
   )
+
+// Answers every fetch with this response and records the calls.
+const stubFetch = (status: number, body: string) => {
+  const mock = vi.fn().mockImplementation(async () => new Response(status === 204 ? null : body, { status }))
+  vi.stubGlobal('fetch', mock)
+  return mock
+}
+
+describe('api', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('sends the JSON content type on every method, DELETE included (the CSRF check needs it)', async () => {
+    const fetchMock = stubFetch(200, '{"id":"k1"}')
+    expect(await api('/console/api/v1/keys')).toEqual({ id: 'k1' })
+    await api('/console/api/v1/keys', { method: 'POST', body: { alias: 'a' } })
+    await api('/console/api/v1/keys/k1', { method: 'DELETE' })
+    const base = { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } }
+    expect(fetchMock.mock.calls).toEqual([
+      ['/console/api/v1/keys', { ...base, method: 'GET', body: undefined }],
+      ['/console/api/v1/keys', { ...base, method: 'POST', body: '{"alias":"a"}' }],
+      ['/console/api/v1/keys/k1', { ...base, method: 'DELETE', body: undefined }],
+    ])
+  })
+
+  it('returns null for an empty body', async () => {
+    stubFetch(204, '')
+    expect(await api('/console/api/v1/keys/k1', { method: 'DELETE' })).toBeNull()
+  })
+
+  it.each([
+    ['a 4xx shows the server message', 409, '{"error":{"message":"already exists","code":"conflict"}}', 'already exists', 'conflict'],
+    ['a 5xx never shows its details', 500, '{"error":{"message":"pq: secret detail","code":"internal_error"}}', 'internal error', 'internal_error'],
+    ['a proxy error page is not parsed', 502, '<html>Bad gateway</html>', 'internal error', undefined],
+  ])('%s', async (_, status, body, message, code) => {
+    stubFetch(status, body)
+    const failed = api('/console/api/v1/keys')
+    await expect(failed).rejects.toBeInstanceOf(ApiError)
+    await expect(failed).rejects.toMatchObject({ status, message, code })
+  })
+
+  it('sends an expired session to sign in, but keeps the error of the sign-in form itself', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('window', { location: { pathname: '/keys', search: '', assign } })
+    stubFetch(401, '{"error":{"message":"invalid email or password","code":"invalid_credentials"}}')
+    await expect(api('/auth/login', { method: 'POST', body: {} })).rejects.toMatchObject({ message: 'invalid email or password' })
+    expect(assign).not.toHaveBeenCalled()
+    await expect(api('/console/api/v1/keys')).rejects.toMatchObject({ status: 401, message: 'signed out' })
+    expect(assign).toHaveBeenCalledExactlyOnceWith('/login?from=%2Fkeys')
+  })
+})
+
+// ?from= is attacker-controlled: only a path on this origin may be followed after sign-in.
+describe('safePath', () => {
+  it.each([
+    ['/keys?a=b#c', '/keys?a=b#c'],
+    ['//evil.example', '/'],
+    ['/\\evil.example', '/'],
+    ['https://evil.example', '/'],
+    ['javascript:alert(1)', '/'],
+    ['', '/'],
+    [null, '/'],
+  ])('%s -> %s', (from, want) => {
+    expect(safePath(from)).toBe(want)
+  })
+})
+
+describe('money', () => {
+  it('shows cents, and six decimals below one cent', () => {
+    expect([0, 1.5e9, 1e7, 9_999_000, 7_000, -5e6].map(usd)).toEqual(['$0.00', '$1.50', '$0.01', '$0.009999', '$0.000007', '$-0.005000'])
+  })
+  it('converts typed dollars to whole nano- and micro-USD and back', () => {
+    expect(toNanos('0.0075')).toBe(7_500_000)
+    expect(toNanos('2.01')).toBe(2_010_000_000) // 2.01 * 1e9 is 2009999999.9999998 in floats
+    expect(toMicros('2.5')).toBe(2_500_000)
+    expect(toMicros('2.01')).toBe(2_010_000)
+    expect([toNanos(''), toMicros('')]).toEqual([0, 0])
+    expect([fromNanos(7_500_000), fromMicros(2_500_000)]).toEqual(['0.0075', '2.5'])
+  })
+  it('an empty limit field means no limit, not zero', () => {
+    expect([num(''), num('  '), num('0'), num('60')]).toEqual([null, null, 0, 60])
+  })
+})
 
 describe('apiStream', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -86,6 +168,14 @@ describe('apiStream', () => {
     const out = await apiStream('/console/api/v1/playground/chat/completions', { model: 'm' }, (d) => seen.push(d), signal())
     expect(out.status).toBe(200)
     expect(seen).toEqual([{ n: 1 }, { n: 2 }])
+  })
+
+  it('keeps a multi-byte character whole when the network splits it', async () => {
+    const bytes = new TextEncoder().encode('data: {"t":"閘🚦"}\n\n')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sseResponse([...bytes].map((b) => new Uint8Array([b])))))
+    const seen: unknown[] = []
+    await apiStream('/console/api/v1/playground/chat/completions', { model: 'm' }, (d) => seen.push(d), signal())
+    expect(seen).toEqual([{ t: '閘🚦' }])
   })
 
   it('calls onEvent once for a 2xx JSON body', async () => {
@@ -212,6 +302,14 @@ describe('when', () => {
   it('formats in the picked time zone and names it', () => {
     setTimeZone('Asia/Tokyo')
     expect(when('2026-11-04T22:06:30Z')).toMatch(/11\/5\/2026, 7:06:30\sAM GMT\+9/)
+  })
+  it('whenShort follows the same pick, on a 24-hour clock', () => {
+    setTimeZone('Asia/Tokyo')
+    expect(viewZone()).toBe('Asia/Tokyo')
+    expect(whenShort('2026-11-04T15:06:30Z')).toBe('Nov 5, 00:06 GMT+9')
+  })
+  it('a missing time is a dash', () => {
+    expect([when(null), when(''), whenShort(undefined)]).toEqual(['—', '—', '—'])
   })
   it('falls back to the browser zone when Intl rejects the stored zone', () => {
     setTimeZone('Local')

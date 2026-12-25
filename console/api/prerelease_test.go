@@ -59,6 +59,9 @@ func TestInvite_DisabledCreatorsInvitesDontWork(t *testing.T) {
 	if w := e.raw("", "POST", "/auth/invite/"+token, accept); w.Code == 201 {
 		t.Fatal("a disabled admin's invite was accepted")
 	}
+	if info := decodeInto[struct{ Status string }](t, e.raw("", "GET", "/auth/invite/"+token, nil)); info.Status != "revoked" {
+		t.Fatalf("status %q while the creator is disabled, want revoked", info.Status)
+	}
 	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+a2.ID, map[string]any{"disabled": false}); w.Code != 200 {
 		t.Fatalf("enable: %d", w.Code)
 	}

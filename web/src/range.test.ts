@@ -32,6 +32,10 @@ describe('spanOf — unified range model', () => {
     expect(s.buckets).toContain('2026-03-08T01')
     expect(s.buckets).not.toContain('2026-03-08T02')
     expect(s.buckets).toContain('2026-03-08T03')
+    // 07:30Z = 03:30 EDT, inside the first hour after the jump: it is still the last bucket.
+    const first = spanOf('24h', null, null, NY, Date.parse('2026-03-08T07:30:00Z'))
+    expect(first.buckets.at(-1)).toBe('2026-03-08T03')
+    expect(new URLSearchParams(first.q).get('to')).toBe('2026-03-08T08:00:00.000Z')
   })
 
   it('7d: rolling 7 days, day buckets ending at today', () => {
@@ -97,6 +101,23 @@ describe('spanOf — unified range model', () => {
     const weeks = spanOf('custom', '2026-08-24', '2026-10-18', UTC, NOW) // 56d -> week
     expect(weeks.granularity).toBe('week')
     expect(weeks.buckets[weeks.buckets.indexOf('2026-W41') + 1]).toBe('2026-W42')
+  })
+
+  it('custom: the 25-hour fall-back day covers every hour with 24 labels', () => {
+    const s = spanOf('custom', '2026-11-01', '2026-11-01', NY, Date.parse('2026-11-05T12:00:00Z'))
+    expect(s.q).toBe('from=2026-11-01T04%3A00%3A00.000Z&to=2026-11-02T05%3A00%3A00.000Z&tz=America%2FNew_York')
+    expect(s.buckets.length).toBe(24) // 01:00 happens twice and shares one bucket
+  })
+
+  it('custom: repairs reversed, future and impossible days', () => {
+    const days = (a: string | null, b: string | null) => {
+      const s = spanOf('custom', a, b, UTC, NOW)
+      return [s.fromDay, s.toDay, s.label]
+    }
+    expect(days('2026-10-03', '2026-10-01')).toEqual(['2026-10-01', '2026-10-03', 'Oct 1 – Oct 3'])
+    expect(days('2026-10-14', '2027-01-01')).toEqual(['2026-10-14', '2026-10-14', 'Oct 14'])
+    expect(days(null, null)).toEqual(['2026-09-15', '2026-10-14', 'Sep 15 – Oct 14']) // the last 30 days
+    for (const bad of ['2026-02-30', '1999-01-01', 'yesterday', '2026-13-01']) expect(days(bad, '2026-10-14')[0]).toBe('2026-09-15')
   })
 
   it('labels are lexicographically ascending for every granularity', () => {

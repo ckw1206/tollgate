@@ -38,27 +38,6 @@ func TestCredentials_SecretNeverReturnedOrAudited(t *testing.T) {
 	}
 }
 
-func TestModels_WriteReloadsRegistryAndValidates(t *testing.T) {
-	e := newTenv(t)
-	body := map[string]any{"name": "gpt", "provider": "openai", "upstream_model": "gpt-4o", "api_base": "http://10.0.0.5:8000/v1", "enabled": true,
-		"price_input_micros": 2500000, "price_output_micros": 10000000}
-	w := e.as("admin@x.io", "POST", "/console/api/v1/models", body)
-	if w.Code != 201 || e.reloads != 1 {
-		t.Fatalf("%d reloads=%d %s", w.Code, e.reloads, w.Body)
-	}
-	body["provider"] = "cohere"
-	body["name"] = "x"
-	if w := e.as("admin@x.io", "POST", "/console/api/v1/models", body); w.Code != 400 {
-		t.Fatalf("bad provider: %d", w.Code)
-	}
-	if w := e.as("viewer@x.io", "GET", "/console/api/v1/models", nil); w.Code != 200 {
-		t.Fatalf("viewer list: %d", w.Code)
-	}
-	if w := e.as("member@x.io", "POST", "/console/api/v1/models", body); w.Code != 403 {
-		t.Fatalf("member write: %d", w.Code)
-	}
-}
-
 func TestModels_DeleteWithSpendHistoryIs409(t *testing.T) {
 	e := newTenv(t)
 	ctx := context.Background()
@@ -189,8 +168,14 @@ func TestSettingsAndAudit_AdminOnly(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if w := e.as("admin@x.io", "PUT", "/console/api/v1/settings", map[string]string{"server_name": "Mine", "timezone": "Nowhere/Land", "currency": "USD"}); w.Code != 400 {
-		t.Fatalf("bad tz: %d", w.Code)
+	for _, bad := range []map[string]string{
+		{"server_name": "Mine", "timezone": "Nowhere/Land", "currency": "USD"},
+		{"server_name": "", "timezone": "UTC", "currency": "USD"},
+		{"server_name": "Mine", "timezone": "UTC", "currency": ""},
+	} {
+		if w := e.as("admin@x.io", "PUT", "/console/api/v1/settings", bad); w.Code != 400 {
+			t.Fatalf("%v: %d", bad, w.Code)
+		}
 	}
 	a := decodeInto[struct {
 		Entries []repo.AuditEntry
@@ -320,6 +305,50 @@ func TestRoutes_DeniedRoles(t *testing.T) {
 	if denied < 40 {
 		t.Fatalf("only %d denied cases; role permissions changed?", denied)
 	}
+}
+
+// TestWrites_AuditedAndReloaded: every write leaves an audit entry, and every
+// model or credential write rebuilds the registry, or the gateway would keep
+// serving a deleted model or a replaced secret.
+func TestWrites_AuditedAndReloaded(t *testing.T) {
+	e := newTenv(t)
+	do := func(method, path string, body map[string]any, status int, action string, reloads int) string {
+		t.Helper()
+		before := e.reloads
+		w := e.as("admin@x.io", method, p+path, body)
+		if w.Code != status {
+			t.Fatalf("%s %s: %d %s, want %d", method, path, w.Code, w.Body, status)
+		}
+		if got := e.reloads - before; got != reloads {
+			t.Errorf("%s: %d registry reloads, want %d", action, got, reloads)
+		}
+		entries, _, err := e.store.ListAudit(context.Background(), repo.AuditFilter{Limit: 1})
+		if err != nil || len(entries) != 1 || entries[0].Action != action || entries[0].ActorEmail != "admin@x.io" {
+			t.Fatalf("%s %s: newest audit entry %+v (%v), want %s", method, path, entries, err, action)
+		}
+		return entries[0].ResourceID
+	}
+	cred := map[string]any{"name": "c", "provider": "openai", "api_base": "http://10.0.0.5:8000/v1"}
+	credID := do("POST", "/credentials", cred, 201, "credential.create", 1)
+	do("PUT", "/credentials/"+credID, map[string]any{"name": "c2"}, 200, "credential.update", 1)
+	model := map[string]any{"name": "m", "provider": "openai", "upstream_model": "m", "credential_id": credID}
+	modelID := do("POST", "/models", model, 201, "model.create", 1)
+	do("PUT", "/models/"+modelID, model, 200, "model.update", 1)
+	if w := e.as("admin@x.io", "DELETE", p+"/credentials/"+credID, nil); w.Code != 409 {
+		t.Fatalf("deleted a credential a model still uses: %d", w.Code)
+	}
+	do("DELETE", "/models/"+modelID, nil, 204, "model.delete", 1)
+	do("DELETE", "/credentials/"+credID, nil, 204, "credential.delete", 1)
+	if w := e.as("admin@x.io", "DELETE", p+"/credentials/"+credID, nil); w.Code != 404 {
+		t.Fatalf("delete a credential twice: %d", w.Code)
+	}
+
+	groupID := do("POST", "/groups", map[string]any{"name": "g", "budget_type": "unlimited"}, 201, "group.create", 0)
+	inviteID := do("POST", "/invites", map[string]any{"role": "member", "group_id": groupID}, 201, "invite.create", 0)
+	do("DELETE", "/invites/"+inviteID, nil, 204, "invite.revoke", 0)
+	keyID := do("POST", "/keys", map[string]any{"alias": "k", "budget_type": "unlimited"}, 201, "key.create", 0)
+	do("PUT", "/keys/"+keyID, map[string]any{"alias": "k2", "budget_type": "unlimited"}, 200, "key.update", 0)
+	do("DELETE", "/keys/"+keyID, nil, 204, "key.revoke", 0)
 }
 
 func TestModels_ContextWindowRoundTrip(t *testing.T) {

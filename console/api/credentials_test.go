@@ -1,6 +1,7 @@
 package consoleapi
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +56,23 @@ func TestCredentials_ProviderEndpointValidation(t *testing.T) {
 	}
 	if w := e.as("admin@x.io", "PUT", "/console/api/v1/models/"+created.ID, m); w.Code != 200 || decodeInto[repo.Model](t, w).APIBase != "" {
 		t.Fatalf("update with credential: %d %s", w.Code, w.Body)
+	}
+	if w := e.as("admin@x.io", "PUT", "/console/api/v1/models/"+created.ID, map[string]any{"name": "claude", "provider": "anthropic", "upstream_model": "x", "credential_id": c.ID}); w.Code != 400 {
+		t.Fatalf("update to a provider the credential isn't for: %d %s", w.Code, w.Body)
+	}
+	for name, bad := range map[string]map[string]any{
+		"no name":               {"name": ""},
+		"unknown provider":      {"provider": "cohere"},
+		"no upstream model":     {"upstream_model": ""},
+		"negative input price":  {"price_input_micros": -1},
+		"negative output price": {"price_output_micros": -1},
+		"no credential":         {"provider": "anthropic", "credential_id": nil},
+	} {
+		body := map[string]any{"name": "bad", "provider": "openai", "upstream_model": "x", "credential_id": c.ID}
+		maps.Copy(body, bad)
+		if w := e.as("admin@x.io", "POST", "/console/api/v1/models", body); w.Code != 400 {
+			t.Errorf("model with %s: %d %s", name, w.Code, w.Body)
+		}
 	}
 	// Without one, api_base is required and validated.
 	own := map[string]any{"name": "own", "provider": "openai", "upstream_model": "x"}

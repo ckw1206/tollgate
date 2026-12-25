@@ -47,6 +47,37 @@ func TestRecorder_FlushesOnBatchAndOnShutdown(t *testing.T) {
 	}
 }
 
+// A flush that fails for a passing reason (here: a missing table) keeps the
+// records and retries on the next tick, so an outage doesn't lose spend. This
+// is also the timer path: nothing here reaches the batch size or shutdown.
+func TestRecorder_RetriesAfterFailedFlush(t *testing.T) {
+	d := dbtest.New(t)
+	s := repo.New(d)
+	ctx := context.Background()
+	g, _ := s.GetGroupByName(ctx, "default")
+	u, _ := s.CreateUser(ctx, "a@x.io", "A", "hunter22hunter22", "admin", g.ID)
+	_, k, _ := s.CreateKey(ctx, u.ID, repo.KeyInput{Alias: "k", GroupID: g.ID, BudgetType: "unlimited"})
+	m, _ := s.CreateModel(ctx, repo.ModelInput{Name: "m", Provider: "openai", UpstreamModel: "m", Enabled: true, Extra: json.RawMessage(`{}`)})
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := d.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`ALTER TABLE spend_logs RENAME TO spend_logs_away`)
+
+	r := spend.NewRecorder(s)
+	r.FlushEvery = 10 * time.Millisecond
+	runCtx, cancel := context.WithCancel(ctx)
+	go r.Run(runCtx)
+	defer func() { cancel(); <-r.Done() }()
+	r.Record(repo.SpendRecord{KeyID: k.ID, UserID: u.ID, GroupID: g.ID, ModelID: m.ID, ModelName: "m", Provider: "openai",
+		CostNanos: 10, Status: "success", HTTPStatus: 200, CreatedAt: time.Now()})
+	time.Sleep(100 * time.Millisecond) // several failed flushes
+	exec(`ALTER TABLE spend_logs_away RENAME TO spend_logs`)
+	waitFor(t, func() bool { k2, _ := s.GetKey(ctx, k.ID); return k2.SpendNanos == 10 })
+}
+
 func TestRecorder_BadRecordDoesNotBlockBatch(t *testing.T) {
 	s := repo.New(dbtest.New(t))
 	ctx := context.Background()

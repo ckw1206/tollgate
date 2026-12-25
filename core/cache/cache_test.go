@@ -40,7 +40,7 @@ func TestHitRPM_CountsPerMinuteWindow(t *testing.T) {
 }
 
 func TestTPM_AddAndRead(t *testing.T) {
-	c, _ := newTest(t)
+	c, mr := newTest(t)
 	ctx := context.Background()
 	now := time.Now()
 	if n, _ := c.TPM(ctx, "key", "k1", now); n != 0 {
@@ -50,6 +50,12 @@ func TestTPM_AddAndRead(t *testing.T) {
 	c.AddTPM(ctx, "key", "k1", 300, now)
 	if n, _ := c.TPM(ctx, "key", "k1", now); n != 1000 {
 		t.Fatalf("TPM = %d", n)
+	}
+	if n, _ := c.TPM(ctx, "key", "k1", now.Add(time.Minute)); n != 0 {
+		t.Fatalf("next minute should start at 0, got %d", n)
+	}
+	if ttl := mr.TTL(tpmKey("key", "k1", now)); ttl <= 0 || ttl > 120*time.Second {
+		t.Fatalf("ttl=%v", ttl)
 	}
 }
 

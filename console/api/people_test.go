@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"tollgate/core/db/repo"
 )
@@ -23,8 +24,11 @@ func TestLogin_FailsGenericallyAndThrottles(t *testing.T) {
 	if w.Code != 429 {
 		t.Fatalf("locked account accepted correct password: %d", w.Code)
 	}
-	if w := e.raw("", "POST", "/auth/login", map[string]string{"email": "ghost@x.io", "password": "x"}); w.Code != 429 && w.Code != 401 {
-		t.Fatalf("unknown user: %d", w.Code)
+	// An unknown email reads exactly like a wrong password, so it can't be probed.
+	e.redis.Del("loginfail:ip:192.0.2.1")
+	w = e.raw("", "POST", "/auth/login", map[string]string{"email": "ghost@x.io", "password": "x"})
+	if w.Code != 401 || !strings.Contains(w.Body.String(), "invalid email or password") {
+		t.Fatalf("unknown user: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -117,9 +121,14 @@ func TestInvite_EndToEnd(t *testing.T) {
 	if info.Role != "member" || info.Status != "active" {
 		t.Fatalf("info %+v", info)
 	}
-	w = e.raw("", "POST", "/auth/invite/"+token, map[string]string{"email": "new@x.io", "name": "New", "password": "short"})
-	if w.Code != 400 {
-		t.Fatalf("short password accepted: %d", w.Code)
+	for _, bad := range []map[string]string{
+		{"email": "new@x.io", "name": "New", "password": "short"},
+		{"email": "", "name": "New", "password": "a-long-password"},
+		{"email": "new@x.io", "name": "", "password": "a-long-password"},
+	} {
+		if w := e.raw("", "POST", "/auth/invite/"+token, bad); w.Code != 400 { // and the invite stays usable
+			t.Fatalf("accepted %v: %d", bad, w.Code)
+		}
 	}
 	w = e.raw("", "POST", "/auth/invite/"+token, map[string]string{"email": "new@x.io", "name": "New", "password": "a-long-password"})
 	if w.Code != 201 || len(w.Result().Cookies()) == 0 {
@@ -130,21 +139,54 @@ func TestInvite_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestInvites_MemberForbidden(t *testing.T) {
+func TestInvite_RevokedCantBeUsed(t *testing.T) {
 	e := newTenv(t)
-	if w := e.as("member@x.io", "POST", "/console/api/v1/invites", map[string]any{"role": "member", "group_id": e.group.ID}); w.Code != 403 {
-		t.Fatalf("%d", w.Code)
+	w := e.as("admin@x.io", "POST", "/console/api/v1/invites", map[string]any{"role": "admin", "group_id": e.group.ID})
+	out := decodeInto[struct {
+		Invite struct{ ID string }
+		URL    string
+	}](t, w)
+	token, _ := strings.CutPrefix(out.URL, base+"/invite/")
+	path := "/console/api/v1/invites/" + out.Invite.ID
+	if w := e.as("admin@x.io", "DELETE", path, nil); w.Code != 204 {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body)
+	}
+	if info := decodeInto[struct{ Status string }](t, e.raw("", "GET", "/auth/invite/"+token, nil)); info.Status != "revoked" {
+		t.Fatalf("status %q", info.Status)
+	}
+	if w := e.raw("", "POST", "/auth/invite/"+token, map[string]string{"email": "new@x.io", "name": "New", "password": "a-long-password"}); w.Code != 410 {
+		t.Fatalf("accept after revoke: %d %s", w.Code, w.Body)
+	}
+	if w := e.as("admin@x.io", "DELETE", path, nil); w.Code != 404 {
+		t.Fatalf("revoke twice: %d", w.Code)
+	}
+	if w := e.raw("", "GET", "/auth/invite/nope", nil); w.Code != 404 {
+		t.Fatalf("unknown token: %d", w.Code)
+	}
+}
+
+// An invite always expires: a missing or out-of-range lifetime means 7 days.
+func TestInvite_Lifetime(t *testing.T) {
+	e := newTenv(t)
+	for hours, want := range map[int]time.Duration{0: 7 * 24 * time.Hour, -1: 7 * 24 * time.Hour, 1: time.Hour, 720: 720 * time.Hour, 721: 7 * 24 * time.Hour} {
+		w := e.as("admin@x.io", "POST", "/console/api/v1/invites", map[string]any{"role": "member", "group_id": e.group.ID, "ttl_hours": hours})
+		got := decodeInto[struct{ Invite repo.Invite }](t, w).Invite
+		if d := time.Until(got.ExpiresAt); d > want || d < want-time.Minute {
+			t.Errorf("ttl_hours=%d lives %v, want %v", hours, d, want)
+		}
 	}
 }
 
 func TestUsers_AdminCannotLockThemselvesOut(t *testing.T) {
 	e := newTenv(t)
-	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+e.admin.ID, map[string]any{"role": "member"}); w.Code != 400 {
-		t.Fatalf("self-demote: %d", w.Code)
+	for _, body := range []map[string]any{{"role": "member"}, {"disabled": true}} {
+		if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+e.admin.ID, body); w.Code != 400 {
+			t.Fatalf("self %v: %d", body, w.Code)
+		}
 	}
 	for _, id := range []string{e.admin.ID, strings.ToUpper(e.admin.ID)} {
 		if w := e.as("admin@x.io", "DELETE", "/console/api/v1/users/"+id, nil); w.Code != 400 {
-			t.Fatalf("self-disable %s: %d", id, w.Code)
+			t.Fatalf("self-delete %s: %d", id, w.Code)
 		}
 	}
 	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+e.member.ID, map[string]any{"role": "viewer"}); w.Code != 200 {
@@ -356,6 +398,25 @@ func TestGroups_ModelsKeptWhenAbsentAndValidated(t *testing.T) {
 	w := e.as("admin@x.io", "POST", "/console/api/v1/groups", map[string]any{"name": "team", "budget_type": "unlimited", "models": []string{"a", "b"}})
 	if g := decodeInto[repo.Group](t, w); w.Code != 201 || !slices.Equal(g.Models, []string{"a", "b"}) {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestGroups_Validates(t *testing.T) {
+	e := newTenv(t)
+	for name, bad := range map[string]map[string]any{
+		"no name":         {"name": "", "budget_type": "unlimited"},
+		"unknown budget":  {"name": "g", "budget_type": "weekly", "budget_nanos": 5},
+		"negative budget": {"name": "g", "budget_type": "daily", "budget_nanos": -1},
+	} {
+		if w := e.as("admin@x.io", "POST", "/console/api/v1/groups", bad); w.Code != 400 {
+			t.Errorf("POST %s: %d %s", name, w.Code, w.Body)
+		}
+		if w := e.as("admin@x.io", "PUT", "/console/api/v1/groups/"+e.group.ID, bad); w.Code != 400 {
+			t.Errorf("PUT %s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if g, err := e.store.GetGroup(context.Background(), e.group.ID); err != nil || g.Name != "default" || g.BudgetType != "unlimited" {
+		t.Fatalf("a refused save changed the group: %v %+v", err, g)
 	}
 }
 

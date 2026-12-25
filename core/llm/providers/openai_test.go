@@ -97,6 +97,23 @@ func TestOpenAI_Stream_KeepsUsageWhenClientAsked(t *testing.T) {
 	}
 }
 
+// Some OpenAI-compatible servers (vLLM's continuous usage stats) report usage
+// on chunks that also carry text: the text must reach the client.
+func TestOpenAI_Stream_KeepsTextThatCarriesUsage(t *testing.T) {
+	const chunk = `{"choices":[{"delta":{"content":"hey"}}],"usage":{"prompt_tokens":5,"completion_tokens":1}}`
+	srv := upstream(t, func(w http.ResponseWriter, _ map[string]any) {
+		io.WriteString(w, "data: "+chunk+"\n\n")
+		io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")
+	})
+	var chunks []string
+	u, err := (&OpenAI{HTTP: srv.Client()}).ChatStream(context.Background(), model(srv.URL),
+		chatReq(t, `{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+		func(c []byte) error { chunks = append(chunks, string(c)); return nil })
+	if err != nil || len(chunks) != 1 || chunks[0] != chunk || u.Output != 2 {
+		t.Fatalf("chunks=%v usage=%+v err=%v", chunks, u, err)
+	}
+}
+
 // "stream" sent upstream must be the mode the gateway runs, whatever the raw
 // body says: a streamed reply read as one JSON body would be billed at zero.
 func TestOpenAI_StreamFieldFollowsTheGatewayMode(t *testing.T) {
@@ -133,20 +150,6 @@ func TestOpenAI_StreamFieldFollowsTheGatewayMode(t *testing.T) {
 	}
 	if got["stream"] != true || u != (llm.Usage{Input: 5, Output: 2, Final: true}) {
 		t.Fatalf("stream request forwarded stream=%v, usage %+v", got["stream"], u)
-	}
-}
-
-func TestOpenAI_Chat_CapsTheResponseBody(t *testing.T) {
-	old := maxUpstreamBody
-	maxUpstreamBody = 1 << 10
-	t.Cleanup(func() { maxUpstreamBody = old })
-	srv := upstream(t, func(w http.ResponseWriter, _ map[string]any) {
-		io.WriteString(w, `{"choices":[],"pad":"`+strings.Repeat("x", 4<<10)+`"}`)
-	})
-	_, err := (&OpenAI{HTTP: srv.Client()}).Chat(context.Background(), model(srv.URL), chatReq(t, `{"model":"fast","messages":[{"role":"user","content":"hi"}]}`))
-	var ue *llm.UpstreamError
-	if !errors.As(err, &ue) || ue.Status != http.StatusBadGateway || !strings.Contains(ue.Message, "too large") {
-		t.Fatalf("err=%v", err)
 	}
 }
 

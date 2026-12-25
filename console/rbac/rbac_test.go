@@ -1,23 +1,31 @@
 package rbac
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
+// The complete list of what each non-admin role may do. A permission that leaks
+// into one of them must fail here.
 func TestRoles(t *testing.T) {
-	for _, p := range Permissions("admin") {
-		if !Has("admin", p) {
-			t.Fatalf("admin missing %s", p)
+	viewer := []Permission{ModelsRead, KeysReadOwn, GroupsReadOwn, SpendReadOwn}
+	for role, want := range map[string][]Permission{
+		"viewer": viewer,
+		"member": append(slices.Clone(viewer), KeysWriteOwn, PlaygroundUse),
+		"nobody": nil,
+	} {
+		for _, p := range Permissions("admin") {
+			if got := Has(role, p); got != slices.Contains(want, p) {
+				t.Errorf("%s has %s = %v", role, p, got)
+			}
+		}
+		for _, p := range want {
+			if !Has("admin", p) {
+				t.Errorf("admin lacks %s, which %s has", p, role)
+			}
 		}
 	}
-	if len(Permissions("admin")) != 19 {
-		t.Fatalf("admin has %d permissions", len(Permissions("admin")))
-	}
-	if !Has("member", KeysWriteOwn) || !Has("member", PlaygroundUse) || Has("member", KeysWriteAll) || Has("member", UsersRead) {
-		t.Fatal("member permissions wrong")
-	}
-	if Has("viewer", KeysWriteOwn) || Has("viewer", PlaygroundUse) || !Has("viewer", KeysReadOwn) || !Has("viewer", SpendReadOwn) {
-		t.Fatal("viewer permissions wrong")
-	}
-	if Has("nobody", ModelsRead) {
-		t.Fatal("unknown role has permissions")
+	if got := RolesWith(KeysWriteOwn); !slices.Equal(got, []string{"admin", "member"}) {
+		t.Errorf("RolesWith(KeysWriteOwn) = %v", got)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,7 @@ func TestAnthropic_Chat_TranslatesBothWays(t *testing.T) {
 			"usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}`)
 	})
 	res, err := (&Anthropic{HTTP: srv.Client()}).Chat(context.Background(), m, req(t, `{"model":"claude","messages":[
-		{"role":"system","content":"be brief"},
+		{"role":"developer","content":"be brief"},
 		{"role":"user","content":[{"type":"text","text":"what"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -81,20 +82,22 @@ func TestAnthropic_Stream(t *testing.T) {
 			io.WriteString(w, ev+"\n\n")
 		}
 	})
-	var chunks []string
-	u, err := (&Anthropic{HTTP: srv.Client()}).ChatStream(context.Background(), m,
-		req(t, `{"model":"claude","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`),
-		func(c []byte) error { chunks = append(chunks, string(c)); return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u != (llm.Usage{Input: 12, Output: 7, Final: true}) {
-		t.Fatalf("usage %+v", u)
-	}
-	all := strings.Join(chunks, "\n")
-	if len(chunks) != 4 || !strings.Contains(all, `"role":"assistant"`) || !strings.Contains(all, `"content":"Hi"`) ||
-		!strings.Contains(all, `"finish_reason":"stop"`) || !strings.Contains(all, `"completion_tokens":7`) {
-		t.Fatalf("chunks=%v", chunks)
+	for _, askedUsage := range []bool{true, false} {
+		var chunks []string
+		u, err := (&Anthropic{HTTP: srv.Client()}).ChatStream(context.Background(), m,
+			req(t, fmt.Sprintf(`{"model":"claude","stream":true,"stream_options":{"include_usage":%v},"messages":[{"role":"user","content":"hi"}]}`, askedUsage)),
+			func(c []byte) error { chunks = append(chunks, string(c)); return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u != (llm.Usage{Input: 12, Output: 7, Final: true}) {
+			t.Fatalf("usage %+v", u)
+		}
+		all := strings.Join(chunks, "\n")
+		if !strings.Contains(all, `"role":"assistant"`) || !strings.Contains(all, `"content":"Hi"`) ||
+			!strings.Contains(all, `"finish_reason":"stop"`) || strings.Contains(all, `"completion_tokens":7`) != askedUsage {
+			t.Fatalf("include_usage=%v: chunks=%v", askedUsage, chunks)
+		}
 	}
 }
 

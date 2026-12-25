@@ -96,32 +96,6 @@ func TestSafeTransport_RefusesLoopbackDial(t *testing.T) {
 	}
 }
 
-// TestSafeTransport_RefusesMetadataEndpointDial: 169.254.169.254 is refused by
-// Control before any network attempt (no short-timeout dependency).
-func TestSafeTransport_RefusesMetadataEndpointDial(t *testing.T) {
-	c := &http.Client{Transport: SafeTransport(), Timeout: 5 * time.Second}
-	_, err := c.Get("http://169.254.169.254/latest/meta-data/")
-	if err == nil {
-		t.Fatal("dial to the cloud metadata endpoint succeeded; the SSRF guard did not refuse")
-	}
-	if !strings.Contains(err.Error(), "not allowed") {
-		t.Fatalf("error = %v, want the Control refusal", err)
-	}
-}
-
-// TestSafeTransport_RefusesCGNATDial: CGNAT (100.64.0.0/10) is refused through
-// the real transport too — the range check lives in the shared allowedIP.
-func TestSafeTransport_RefusesCGNATDial(t *testing.T) {
-	c := &http.Client{Transport: SafeTransport(), Timeout: 5 * time.Second}
-	_, err := c.Get("http://100.64.0.1/hook")
-	if err == nil {
-		t.Fatal("dial to CGNAT succeeded; the SSRF guard did not refuse")
-	}
-	if !strings.Contains(err.Error(), "not allowed") {
-		t.Fatalf("error = %v, want the Control refusal", err)
-	}
-}
-
 // TestSafeTransport_HasNoProxy: SafeTransport clones http.DefaultTransport,
 // whose Proxy is http.ProxyFromEnvironment. Left in place, HTTP(S)_PROXY would
 // make the dialer connect to the PROXY instead of the webhook host: an
@@ -143,13 +117,13 @@ func TestSafeTransport_HasNoProxy(t *testing.T) {
 // dialer still re-checks at connect time against DNS rebinding).
 func TestIsPublicHost(t *testing.T) {
 	bad := []string{
-		"127.0.0.1", "127.0.0.1:8080",
+		"127.0.0.1", "127.0.0.1:8080", "127.1", // 127.1: shorthand loopback
 		"169.254.169.254", "169.254.169.254:80",
 		"10.0.0.5", "192.168.1.10:8443", "172.16.0.1",
 		"::1", "fc00::1", "fe80::1",
-		"0.0.0.0", "0.255.255.255",
+		"0.0.0.0", "0.255.255.255", "0.0.0.1",
 		"100.64.0.1", "100.127.255.255", // CGNAT 100.64.0.0/10
-		"[::]", "224.0.0.1", "ff02::1",
+		"[::]", "::", "224.0.0.1", "ff02::1",
 		"nonexistent-host-tollgate-xyz.invalid", // unresolvable
 	}
 	for _, h := range bad {

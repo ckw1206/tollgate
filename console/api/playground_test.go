@@ -36,10 +36,14 @@ func TestPlayground_ViewerDenied(t *testing.T) {
 func TestPlayground_ModelsMemberSeesEffectiveOnly(t *testing.T) {
 	e := newTenv(t)
 	ctx := context.Background()
-	// group allows fast only; the member has slow as an extra grant; off is
-	// disabled. The member must see exactly fast (group) and slow (granted).
+	// The group allows fast only, so slow stays hidden until it is granted. off
+	// is disabled: granting it changes nothing.
 	e.store.UpdateGroup(ctx, e.group.ID, repo.GroupInput{Name: "default", BudgetType: "unlimited", Models: &[]string{"fast"}})
-	e.store.UpdateUser(ctx, e.member.ID, repo.UserUpdate{ExtraModels: &[]string{"slow"}})
+	e.store.UpdateUser(ctx, e.member.ID, repo.UserUpdate{ExtraModels: &[]string{"off"}})
+	if b := e.as("member@x.io", "GET", p+"/playground/models", nil).Body.String(); !strings.Contains(b, `"fast"`) || strings.Contains(b, `"slow"`) || strings.Contains(b, `"off"`) {
+		t.Fatalf("without a grant: %s, want fast only", b)
+	}
+	e.store.UpdateUser(ctx, e.member.ID, repo.UserUpdate{ExtraModels: &[]string{"slow", "off"}})
 	type view struct {
 		Name             string `json:"name"`
 		Provider         string `json:"provider"`

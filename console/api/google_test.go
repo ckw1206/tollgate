@@ -44,6 +44,10 @@ func stubGoogle(t *testing.T, userinfo string) *httptest.Server {
 		w.Write([]byte(`{"access_token":"***","token_type":"Bearer","expires_in":3600}`))
 	})
 	mux.HandleFunc("GET /userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer ***" { // the token /token handed out
+			http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(userinfo))
 	})

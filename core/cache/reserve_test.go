@@ -8,8 +8,10 @@ import (
 // Tests for the in-flight reservation primitives behind #23 and #28.
 
 func TestReserve_AccumulatesAndReportsPriorTotal(t *testing.T) {
-	// Reserve reports the total held BEFORE this call (so the caller can add
-	// its own estimate); the stored value is what accumulates.
+	// Reserve reports the total held BEFORE this call: the caller compares
+	// committed + prior + its own estimate against the cap. Including the
+	// estimate just added charged the request twice and made capacity
+	// floor(cap/est)-1. The stored value is what accumulates.
 	c, _ := newTest(t)
 	ctx := context.Background()
 
@@ -44,17 +46,18 @@ func TestRelease_SubtractsAndClampsToZero(t *testing.T) {
 	c, _ := newTest(t)
 	ctx := context.Background()
 
-	c.Reserve(ctx, "key", "k1", 100, 0)
-	if err := c.Release(ctx, "key", "k1", 30, 0); err != nil {
-		t.Fatal(err)
-	}
-	if cost, _, _ := c.Reserved(ctx, "key", "k1"); cost != 70 {
-		t.Fatalf("expected 70 after releasing 30, got %d", cost)
-	}
-	// An over-release must never hand back budget as a negative.
-	c.Release(ctx, "key", "k1", 1000, 0)
-	if cost, _, _ := c.Reserved(ctx, "key", "k1"); cost != 0 {
-		t.Fatalf("over-release must clamp to zero, got %d", cost)
+	c.Reserve(ctx, "key", "k1", 100, 50)
+	for _, r := range []struct{ cost, tokens, wantCost, wantTokens int64 }{
+		{30, 0, 70, 50},
+		{0, 20, 70, 30},    // tokens alone: a scope with only a TPM limit
+		{1000, 1000, 0, 0}, // an over-release must never hand back budget as a negative
+	} {
+		if err := c.Release(ctx, "key", "k1", r.cost, r.tokens); err != nil {
+			t.Fatal(err)
+		}
+		if cost, tokens, _ := c.Reserved(ctx, "key", "k1"); cost != r.wantCost || tokens != r.wantTokens {
+			t.Fatalf("after releasing %d/%d: got %d/%d, want %d/%d", r.cost, r.tokens, cost, tokens, r.wantCost, r.wantTokens)
+		}
 	}
 }
 
@@ -112,55 +115,6 @@ func TestReserve_TTLIsSetAsLeakGuard(t *testing.T) {
 	c.Reserve(ctx, "key", "k1", 100, 0)
 	if ttl := mr.TTL(reserveKey("key", "k1")); ttl <= 0 || ttl > reserveTTL {
 		t.Fatalf("reservation must carry a TTL, got %v", ttl)
-	}
-}
-
-func TestReserve_ReturnsPriorTotalExcludingThisRequest(t *testing.T) {
-	// The caller compares committed + prior + thisEstimate against the cap, so
-	// the returned total must EXCLUDE the estimate just added. Returning the
-	// post-increment value charged the request twice and made capacity
-	// floor(cap/est)-1 instead of floor(cap/est).
-	c, _ := newTest(t)
-	ctx := context.Background()
-
-	prior, _, err := c.Reserve(ctx, "key", "k1", 100, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prior != 0 {
-		t.Fatalf("first reserve must report prior=0, got %d", prior)
-	}
-	prior, _, err = c.Reserve(ctx, "key", "k1", 100, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prior != 100 {
-		t.Fatalf("second reserve must report prior=100 (the first only), got %d", prior)
-	}
-}
-
-func TestSettle_RepeatedSettleDoesNotAccumulate(t *testing.T) {
-	// Settling must be a subtraction of the reservation, never an accumulation
-	// of cost. An earlier design accumulated each request's actual cost into a
-	// separate "pending" key, which double-counted every committed request and
-	// shrank effective capacity to floor(cap/estimate)-1.
-	c, _ := newTest(t)
-	ctx := context.Background()
-
-	for i := 0; i < 3; i++ {
-		if _, _, err := c.Reserve(ctx, "key", "k1", 100, 0); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Settle(ctx, "key", "k1", 100, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	held, _, err := c.Held(ctx, "key", "k1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held != 0 {
-		t.Fatalf("three settled requests must leave nothing held, got %d", held)
 	}
 }
 

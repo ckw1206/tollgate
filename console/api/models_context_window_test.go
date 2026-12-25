@@ -111,6 +111,10 @@ func TestModels_ContextWindowAllowed(t *testing.T) {
 	deadURL := dead.URL
 	dead.Close()
 
+	// One environment for the whole table: every case below only creates a model, and
+	// buildTenv costs three bcrypt hashes per call. Rebuilding it per subtest added ~9
+	// seconds of pure hashing under -race for no isolation this table needs.
+	e := newTenv(t)
 	for name, tc := range map[string]struct {
 		body      string
 		status    int    // upstream status; 0 = hang, 200 = serve body
@@ -132,10 +136,6 @@ func TestModels_ContextWindowAllowed(t *testing.T) {
 		"non-JSON body":        {body: `<html>nope</html>`, status: 200, cw: ptr(int64(1000000)), wantCalls: 1},
 		"upstream unreachable": {cw: ptr(int64(1000000)), apiBase: deadURL + "/v1", wantCalls: 0},
 	} {
-		// One environment for the whole table: every case below only creates a model, and
-		// buildTenv costs three bcrypt hashes per call. Rebuilding it per subtest added ~9
-		// seconds of pure hashing under -race for no isolation this table needs.
-		e := newTenv(t)
 		t.Run(name, func(t *testing.T) {
 			base, upstream := tc.apiBase, tc.upstream
 			if upstream == "" {

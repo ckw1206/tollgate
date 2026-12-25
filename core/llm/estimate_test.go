@@ -75,12 +75,9 @@ func TestEstimate_NilModelIsZero(t *testing.T) {
 func TestEstimateEmbedding_NoOutputReserved(t *testing.T) {
 	m := &Model{Prices: Prices{InputMicros: 2_500_000, OutputMicros: 10_000_000}, ContextWindow: 128000}
 	cost, tokens := EstimateEmbedding(4000, m)
-	if cost <= 0 || tokens <= 0 {
-		t.Fatalf("expected positive embedding estimate, got %d/%d", cost, tokens)
-	}
-	// Output price is 4x input; reserving a completion would cost far more.
-	// ~1000 input tokens at 2.5M micros = 2.5M nanos.
-	if cost > 10_000_000 {
-		t.Fatalf("embedding reserved against an output it cannot produce: %d nanos", cost)
+	// 4000 bytes at 4 bytes per token, plus one, at the input price only:
+	// an embedding produces no output to reserve.
+	if tokens != 1001 || cost != 2_502_500 {
+		t.Fatalf("got %d nanos and %d tokens, want 2502500 and 1001", cost, tokens)
 	}
 }

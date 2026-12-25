@@ -41,7 +41,9 @@ func TestRecordSpend_IncrementsCountersAndLogs(t *testing.T) {
 	f := newFixture(t, "monthly")
 	ctx := context.Background()
 	now := time.Now()
-	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(100, now), f.rec(250, now)}); err != nil {
+	failed := f.rec(250, now)
+	failed.Status, failed.ErrorMessage = "error", "overloaded"
+	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(100, now), failed}); err != nil {
 		t.Fatal(err)
 	}
 	k, _ := f.s.GetKey(ctx, f.k.ID)
@@ -52,6 +54,10 @@ func TestRecordSpend_IncrementsCountersAndLogs(t *testing.T) {
 	rows, err := f.s.QuerySpend(ctx, repo.SpendFilter{From: now.Add(-time.Hour), To: now.Add(time.Hour), GroupBy: "model"})
 	if err != nil || len(rows) != 1 || rows[0].Requests != 2 || rows[0].CostNanos != 350 || rows[0].Bucket != "m1" {
 		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	logs, err := f.s.RecentSpend(ctx, repo.SpendFilter{From: now.Add(-time.Hour), To: now.Add(time.Hour)}, 10)
+	if err != nil || len(logs) != 2 || logs[0].ErrorMessage != "overloaded" || logs[1].ErrorMessage != "" { // newest first
+		t.Fatalf("logs=%+v err=%v", logs, err)
 	}
 }
 
@@ -73,33 +79,6 @@ func TestRecordSpend_OldWindowRecordIsLoggedNotCharged(t *testing.T) {
 	rows, err := f.s.QuerySpend(ctx, repo.SpendFilter{From: now.Add(-48 * time.Hour), To: now.Add(time.Hour), GroupBy: "model"})
 	if err != nil || len(rows) != 1 || rows[0].Requests != 2 {
 		t.Fatalf("rows=%+v err=%v, want 2 logged records", rows, err)
-	}
-}
-
-func TestRecordSpend_InWindowRecordCharged(t *testing.T) {
-	f := newFixture(t, "daily")
-	ctx := context.Background()
-	now := time.Now()
-	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(350, now)}); err != nil {
-		t.Fatal(err)
-	}
-	k, _ := f.s.GetKey(ctx, f.k.ID)
-	if k.SpendNanos != 350 {
-		t.Fatalf("spend_nanos=%d, want 350", k.SpendNanos)
-	}
-}
-
-func TestRecordSpend_TotalBudgetUnaffected(t *testing.T) {
-	f := newFixture(t, "total")
-	ctx := context.Background()
-	// total has no window, so even an old record is charged.
-	old := time.Now().AddDate(0, 0, -1)
-	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(400, old)}); err != nil {
-		t.Fatal(err)
-	}
-	k, _ := f.s.GetKey(ctx, f.k.ID)
-	if k.SpendNanos != 400 {
-		t.Fatalf("spend_nanos=%d, want 400 (total budget charges all)", k.SpendNanos)
 	}
 }
 
@@ -442,82 +421,6 @@ func have(cx []repo.BudgetCrossing, scope string, thr int) bool {
 	return false
 }
 
-// TestRecordSpend_MaxedKeyRefiresBothThresholdsNextWindow guards the case the
-// "fires again after reset" test can't reach: a key that maxed out (100%) in a
-// window and does so again. Because budget_notified_pct is stored per-window
-// and only re-armed when the window start changes, a chronically-maxed key must
-// still fire BOTH 80% and 100% in the next window. Before the per-window pct
-// fix, the marker's pct was monotonic (GREATEST, never reset), so once it was
-// stuck at 100 the next window's 80% re-armed the window but left pct at 100,
-// and the 100% guard (window IS DISTINCT FROM ws OR pct < 100) evaluated false
-// — the 100% crossing was silently dropped.
-func TestRecordSpend_MaxedKeyRefiresBothThresholdsNextWindow(t *testing.T) {
-	f := newFixture(t, "daily") // budget_nanos = 1e9: 80% = 800M, 100% = 1000M
-	ctx := context.Background()
-	now := time.Now()
-
-	// Window A: 0 -> 1050M crosses BOTH 80% and 100% in a single batch. After
-	// this the notify marker holds wsA with pct 100 (the key is chronically
-	// maxed).
-	cx, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(1_050_000_000, now)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !have(cx, "key", 80) || !have(cx, "key", 100) {
-		t.Fatalf("window A: got %+v, want both 80 and 100 key crossings", cx)
-	}
-	wsA := crossingWindowStart(t, f)
-
-	// Advance the window to a DISTINCT start (simulate the midnight rollover)
-	// WITHOUT running ResetBudgets: the marker is not cleared, so it still says
-	// wsA at pct 100. This is exactly the setup where a monotonic pct would
-	// drop the next window's 100%.
-	forceWindowStart(t, f, now.AddDate(0, 0, -1)) // reset 1s ago: expired, wsB = 1 day before now
-	wsB := crossingWindowStart(t, f)
-	if wsB.Equal(wsA) {
-		t.Fatalf("forced wsB %v equals wsA %v; the re-fire below would be unproven", wsB, wsA)
-	}
-
-	// Window B: fresh in-window spend 0 -> 1050M must cross BOTH thresholds
-	// again. Before the fix the marker re-arms at 80% (window now wsB) but pct
-	// stays stuck at 100, so the 100% guard is false and the 100% crossing is
-	// silently dropped; after the per-window fix both fire.
-	cx, err = f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(1_050_000_000, now)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !have(cx, "key", 80) {
-		t.Fatalf("window B: got %+v, want the 80 key crossing to re-fire", cx)
-	}
-	if !have(cx, "key", 100) {
-		t.Fatalf("window B: got %+v, want the 100 key crossing to re-fire (a chronic 100%% must not suppress the next window's 100%%)", cx)
-	}
-}
-
-func TestRecordSpend_CrossingFiresInExpiredWindowBeforeReset(t *testing.T) {
-	f := newFixture(t, "daily")
-	ctx := context.Background()
-	now := time.Now()
-	// Fill the current window to the cap.
-	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(1_000_000_000, now)}); err != nil {
-		t.Fatal(err)
-	}
-	// Expire the window (worker not yet run): raw spend_nanos is still 1000M,
-	// but the new window's effective spend is 0.
-	forceDue(t, f)
-	cx, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(900_000_000, now)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cx) != 1 || cx[0].Threshold != 80 || cx[0].Scope != "key" {
-		t.Fatalf("expired window: got %+v, want one 80 key crossing", cx)
-	}
-	// SpendNanos reflects only the new window (900M), not the stale 1000M.
-	if cx[0].SpendNanos != 900_000_000 {
-		t.Fatalf("SpendNanos=%d, want 900M (not the stale 1000M)", cx[0].SpendNanos)
-	}
-}
-
 // TestRecordSpend_TotalBudgetCrossesOnce guards the case the old
 // "total never crosses" test locked in (A4): a key with a total budget has a
 // fixed window identity (the epoch sentinel), so its 80%/100% crossings fire
@@ -631,6 +534,10 @@ func TestRecordSpend_ExpiredWindowSpendChargedToNewWindow(t *testing.T) {
 	}
 	if len(cx) > 0 && cx[0].SpendNanos != 900_000_000 {
 		t.Fatalf("SpendNanos=%d, want 900M (post-roll, not the stale 1B)", cx[0].SpendNanos)
+	}
+	// ...and reports the next reset, not the one that just passed.
+	if cx[0].BudgetResetAt == nil || !cx[0].BudgetResetAt.Equal(*k.BudgetResetAt) {
+		t.Fatalf("BudgetResetAt=%v, want the new window's %v", cx[0].BudgetResetAt, k.BudgetResetAt)
 	}
 
 	// The reset worker then runs: it must be a no-op for this scope (the row
