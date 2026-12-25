@@ -64,16 +64,53 @@ func TestKeys_MemberCannotMoveKeyToAnotherGroup(t *testing.T) {
 	}
 }
 
-func TestKeys_ViewerCannotCreate(t *testing.T) {
+func TestKeys_Update(t *testing.T) {
 	e := newTenv(t)
-	if w := e.as("viewer@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "k", "budget_type": "unlimited"}); w.Code != 403 {
-		t.Fatalf("%d", w.Code)
+	other, _ := e.store.CreateGroup(context.Background(), repo.GroupInput{Name: "rich", BudgetType: "unlimited"})
+	c := mkKey(t, e, "member@x.io", "k", nil)
+	path := "/console/api/v1/keys/" + c.Key.ID
+	for name, bad := range map[string]map[string]any{
+		"no alias":        {"alias": "", "budget_type": "unlimited"},
+		"unknown budget":  {"alias": "x", "budget_type": "weekly"},
+		"negative budget": {"alias": "x", "budget_type": "total", "budget_nanos": -1},
+	} {
+		if w := e.as("member@x.io", "POST", "/console/api/v1/keys", bad); w.Code != 400 {
+			t.Errorf("create with %s: %d", name, w.Code)
+		}
+		if w := e.as("member@x.io", "PUT", path, bad); w.Code != 400 {
+			t.Errorf("update with %s: %d", name, w.Code)
+		}
+	}
+	put := func(who string, body map[string]any) repo.APIKey {
+		t.Helper()
+		w := e.as(who, "PUT", path, body)
+		if w.Code != 200 {
+			t.Fatalf("%s %v: %d %s", who, body, w.Code, w.Body)
+		}
+		return decodeInto[repo.APIKey](t, w)
+	}
+	edit := map[string]any{"alias": "renamed", "budget_type": "total", "budget_nanos": 5}
+	if k := put("member@x.io", edit); k.Alias != "renamed" || k.BudgetType != "total" || k.BudgetNanos != 5 || k.GroupID != e.group.ID {
+		t.Fatalf("own edit: %+v", k)
+	}
+	// Who pays is the admin's call: a member's group_id is ignored, an admin's applies,
+	// and leaving it out keeps the current group.
+	edit["group_id"] = other.ID
+	if k := put("member@x.io", edit); k.GroupID != e.group.ID {
+		t.Fatal("member moved their key to another group's budget")
+	}
+	if k := put("admin@x.io", edit); k.GroupID != other.ID || k.UserID != e.member.ID {
+		t.Fatalf("admin move: %+v", k)
+	}
+	delete(edit, "group_id")
+	if k := put("admin@x.io", edit); k.GroupID != other.ID {
+		t.Fatalf("absent group_id moved the key: %+v", k)
 	}
 }
 
-func TestKeys_ValidatesBudgetType(t *testing.T) {
+func TestKeys_ViewerCannotCreate(t *testing.T) {
 	e := newTenv(t)
-	if w := e.as("member@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "k", "budget_type": "weekly"}); w.Code != 400 {
+	if w := e.as("viewer@x.io", "POST", "/console/api/v1/keys", map[string]any{"alias": "k", "budget_type": "unlimited"}); w.Code != 403 {
 		t.Fatalf("%d", w.Code)
 	}
 }
@@ -205,10 +242,9 @@ func TestKeys_ArchiveHidesExpiredKey(t *testing.T) {
 
 func TestKeys_ArchiveHidesGraceExpiredRotatedKey(t *testing.T) {
 	e := newTenv(t)
-	exp := time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339)
-	c := mkKey(t, e, "member@x.io", "rot", exp)
-	r := decodeInto[rotated](t, e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/rotate", map[string]any{"grace_seconds": 60}))
-	time.Sleep(3 * time.Second)
+	c := mkKey(t, e, "member@x.io", "rot", nil)
+	r := decodeInto[rotated](t, e.as("member@x.io", "POST", "/console/api/v1/keys/"+c.Key.ID+"/rotate", map[string]any{"grace_seconds": 1}))
+	time.Sleep(time.Until(*r.Old.ExpiresAt) + time.Millisecond)
 	mustArchive(t, e, "member@x.io", r.Old.ID, 204)
 	list := decodeInto[[]repo.APIKey](t, e.as("member@x.io", "GET", "/console/api/v1/keys", nil))
 	// only the new key remains

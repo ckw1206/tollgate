@@ -20,3 +20,15 @@ func TestReadSSE(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// One event can be far larger than bufio.Scanner's default 64 KiB line.
+func TestReadSSE_LargeEvent(t *testing.T) {
+	want := strings.Repeat("x", 1<<20)
+	var got string
+	if err := ReadSSE(strings.NewReader("data: "+want+"\n\n"), func(_, data string) error { got = data; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("got %d bytes, want %d", len(got), len(want))
+	}
+}

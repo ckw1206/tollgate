@@ -29,19 +29,34 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 }
 
-func TestLoad_RejectsBadKey(t *testing.T) {
-	setBase(t)
-	t.Setenv("ENCRYPTION_KEY", "abcd")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected error for short key")
+func TestLoad_Rejects(t *testing.T) {
+	for _, bad := range [][2]string{
+		{"DATABASE_URL", ""}, {"REDIS_URL", ""}, {"BASE_URL", ""},
+		{"ENCRYPTION_KEY", ""}, {"ENCRYPTION_KEY", "abcd"}, {"ENCRYPTION_KEY", strings.Repeat("zz", 32)},
+		{"TRUSTED_PROXIES", "10.0.0.1"}, // an address, not a range
+		{"SPEND_RETENTION_DAYS", "0"}, {"SPEND_RETENTION_DAYS", "-1"}, {"SPEND_RETENTION_DAYS", "ninety"},
+	} {
+		t.Run(bad[0]+"="+bad[1], func(t *testing.T) {
+			setBase(t)
+			t.Setenv(bad[0], bad[1])
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), bad[0]) {
+				t.Fatalf("err=%v, want one that names %s", err, bad[0])
+			}
+		})
 	}
 }
 
-func TestLoad_RequiresDatabaseURL(t *testing.T) {
+func TestLoad_Overrides(t *testing.T) {
 	setBase(t)
-	t.Setenv("DATABASE_URL", "")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected error")
+	t.Setenv("PORT", "8080")
+	t.Setenv("SPEND_RETENTION_DAYS", "1")
+	t.Setenv("COOKIE_INSECURE", "true")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Addr != ":8080" || c.SpendRetentionDays != 1 || !c.CookieInsecure {
+		t.Fatalf("%+v", c)
 	}
 }
 

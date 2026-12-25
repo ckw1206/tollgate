@@ -20,15 +20,23 @@ import (
 
 func TestClientIP(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "10.1.1.1:5555"
-	r.Header.Set("X-Forwarded-For", "6.6.6.6, 1.2.3.4, 10.2.2.2")
-	if ip := ClientIP(r, trusted); ip != "1.2.3.4" {
-		t.Fatalf("got %s (must skip trusted hops from the right, not trust the leftmost)", ip)
-	}
-	r.RemoteAddr = "8.8.8.8:5555" // untrusted peer: ignore XFF entirely
-	if ip := ClientIP(r, trusted); ip != "8.8.8.8" {
-		t.Fatalf("got %s", ip)
+	for _, c := range []struct{ name, peer, xff, want string }{
+		{"one hop", "10.1.1.1:5555", "1.2.3.4", "1.2.3.4"},
+		{"skips trusted hops from the right, never trusts the leftmost", "10.1.1.1:5555", "6.6.6.6, 1.2.3.4, 10.2.2.2", "1.2.3.4"},
+		{"untrusted peer: header ignored", "8.8.8.8:5555", "1.2.3.4", "8.8.8.8"},
+		{"IPv4-mapped trusted peer", "[::ffff:10.1.1.1]:5555", "1.2.3.4", "1.2.3.4"},
+		{"no header", "10.1.1.1:5555", "", "10.1.1.1"},
+		{"only trusted hops", "10.1.1.1:5555", "10.3.3.3, 10.2.2.2", "10.1.1.1"},
+		{"stops at a hop that isn't an address", "10.1.1.1:5555", "1.2.3.4, unknown", "10.1.1.1"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = c.peer
+		if c.xff != "" {
+			r.Header.Set("X-Forwarded-For", c.xff)
+		}
+		if ip := ClientIP(r, trusted); ip != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, ip, c.want)
+		}
 	}
 }
 
@@ -103,5 +111,22 @@ func TestSessions_StartLoadRequireEnd(t *testing.T) {
 	s.UpdateUser(ctx, u.ID, repo.UserUpdate{Disabled: &disabled})
 	if c := call(sess.Require("", ok), true); c != 401 {
 		t.Fatalf("disabled user kept session: %d", c)
+	}
+	disabled = false
+	s.UpdateUser(ctx, u.ID, repo.UserUpdate{Disabled: &disabled})
+	if c := call(sess.Require("", ok), true); c != 200 {
+		t.Fatalf("re-enabled at the store, before End: %d", c)
+	}
+
+	// Signing out ends the session on the server too, not only in this browser.
+	r := httptest.NewRequest("POST", "/auth/logout", nil)
+	r.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	sess.End(w, r)
+	if c := w.Result().Cookies(); len(c) != 1 || c[0].Name != CookieName || c[0].Value != "" || c[0].MaxAge >= 0 {
+		t.Fatalf("End must clear the cookie: %+v", c)
+	}
+	if c := call(sess.Require("", ok), true); c != 401 {
+		t.Fatalf("the old cookie still works after End: %d", c)
 	}
 }

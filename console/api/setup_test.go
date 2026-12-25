@@ -52,7 +52,9 @@ func TestSetup_WrongOrDiscardedTokenIs403(t *testing.T) {
 		t.Fatalf("type %q", typ)
 	}
 	e.setup.Discard()
-	wantErr(t, e.raw("", "POST", "/auth/setup", setupBody(e.token, "root@x.io")), 403, "invalid_setup_token")
+	for _, token := range []string{e.token, ""} { // discarding blanks the token: blank must not match it
+		wantErr(t, e.raw("", "POST", "/auth/setup", setupBody(token, "root@x.io")), 403, "invalid_setup_token")
+	}
 	if n, _ := e.store.CountUsers(context.Background()); n != 0 {
 		t.Fatalf("users=%d", n)
 	}
@@ -127,6 +129,9 @@ func TestSetup_InertOnceUsersExistEvenWhenThrottled(t *testing.T) {
 	}
 	// 409 comes before the throttle: after setup the endpoint does nothing at all.
 	wantErr(t, e.raw("", "POST", "/auth/setup", setupBody(e.token, "late@x.io")), 409, "already_set_up")
+	if e.setup.Valid(e.token) {
+		t.Fatal("the setup token outlived setup")
+	}
 	before := len(e.redis.Keys())
 	wantErr(t, e.raw("", "POST", "/auth/setup", setupBody("wrong", "late@x.io")), 409, "already_set_up")
 	if after := len(e.redis.Keys()); after != before {

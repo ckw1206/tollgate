@@ -34,6 +34,9 @@ func TestPendingWall(t *testing.T) {
 	if w := e.as("pend2@x.io", "POST", "/auth/logout", nil); w.Code != 204 {
 		t.Fatalf("logout while pending: %d", w.Code)
 	}
+	if w := e.as("pend2@x.io", "GET", "/auth/me", nil); w.Code != 401 { // same cookie
+		t.Fatalf("session still works after logout: %d", w.Code)
+	}
 	// Admin approves — same session, no re-login: the row is re-read per request.
 	if w := e.as("admin@x.io", "PUT", "/console/api/v1/users/"+u.ID, map[string]any{"pending": false}); w.Code != 200 {
 		t.Fatalf("approve: %d %s", w.Code, w.Body)

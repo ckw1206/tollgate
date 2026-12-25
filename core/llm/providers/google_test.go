@@ -32,7 +32,7 @@ func TestGoogle_AIStudio_Chat(t *testing.T) {
 	defer srv.Close()
 	m := &llm.Model{Name: "gem", Provider: "google", UpstreamModel: "gemini-x", APIBase: srv.URL + "/v1beta", CredentialKind: "api_key", Secret: []byte("gk")}
 	res, err := (&Google{HTTP: srv.Client()}).Chat(context.Background(), m, req(t, `{"model":"gem","max_tokens":50,"messages":[
-		{"role":"system","content":"be brief"},{"role":"user","content":"hello"},{"role":"assistant","content":"yo"}]}`))
+		{"role":"developer","content":"be brief"},{"role":"user","content":"hello"},{"role":"assistant","content":"yo"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,15 +54,32 @@ func TestGoogle_Vertex_StreamURLAndToken(t *testing.T) {
 	g := &Google{HTTP: srv.Client(), TokenFor: func(context.Context, []byte) (string, error) { return "tok", nil }}
 	m := &llm.Model{Name: "gem", Provider: "google", UpstreamModel: "gemini-x", APIBase: srv.URL, CredentialKind: "gcp_service_account",
 		Secret: []byte(`{}`), Extra: llm.Extra{VertexProject: "proj", VertexLocation: "us-east5"}}
-	var n int
+	var chunks []string
 	u, err := g.ChatStream(context.Background(), m, req(t, `{"model":"gem","stream":true,"messages":[{"role":"user","content":"x"}]}`),
-		func([]byte) error { n++; return nil })
+		func(c []byte) error { chunks = append(chunks, string(c)); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	// role + 2 text + finish
-	if n != 4 || u != (llm.Usage{Input: 3, Output: 2, Final: true}) {
-		t.Fatalf("n=%d usage=%+v", n, u)
+	if len(chunks) != 4 || !strings.Contains(chunks[1], `"content":"a"`) || !strings.Contains(chunks[2], `"content":"b"`) ||
+		!strings.Contains(chunks[3], `"finish_reason":"length"`) || u != (llm.Usage{Input: 3, Output: 2, Final: true}) {
+		t.Fatalf("chunks=%v usage=%+v", chunks, u)
+	}
+}
+
+// The global location has its own host, not a "global-" prefixed one.
+func TestGoogle_VertexHostFollowsLocation(t *testing.T) {
+	for loc, want := range map[string]string{
+		"":             "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/",
+		"europe-west4": "https://europe-west4-aiplatform.googleapis.com/v1/projects/p/locations/europe-west4/",
+		"global":       "https://aiplatform.googleapis.com/v1/projects/p/locations/global/",
+	} {
+		g := &Google{TokenFor: func(context.Context, []byte) (string, error) { return "tok", nil }}
+		url, _, err := g.endpoint(context.Background(), &llm.Model{UpstreamModel: "x", CredentialKind: "gcp_service_account",
+			Extra: llm.Extra{VertexProject: "p", VertexLocation: loc}}, false)
+		if err != nil || !strings.HasPrefix(url, want) {
+			t.Errorf("%q: %s (%v), want prefix %s", loc, url, err, want)
+		}
 	}
 }
 

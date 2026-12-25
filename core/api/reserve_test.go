@@ -8,6 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
+	"tollgate/core/cache"
 	"tollgate/core/db/repo"
 	"tollgate/core/llm"
 )
@@ -54,6 +58,12 @@ func (b *blockingProvider) Embed(context.Context, *llm.Model, []byte) (*llm.Resu
 // releaseAll lets every held request through.
 func (b *blockingProvider) releaseAll() { close(b.release) }
 
+// budgetAndTPM caps a key on both reserved dimensions, with room for any single request.
+func budgetAndTPM() repo.KeyInput {
+	limit := int32(1_000_000)
+	return repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000, TPMLimit: &limit}
+}
+
 // setProvider swaps the provider used by the "fast" model.
 func (e *env) setProvider(p llm.Provider) {
 	reg := llm.NewRegistry(map[string]llm.Provider{"openai": p})
@@ -64,107 +74,56 @@ func (e *env) setProvider(p llm.Provider) {
 	e.srv.Registry = reg
 }
 
-// TestAdmit_ConcurrentRequestsDoNotOvershootBudget is #23's acceptance test.
+// TestAdmit_ConcurrentRequestsDoNotOvershoot is the acceptance test of #23
+// (budget) and #28 (TPM).
 //
-// A key with a budget that fits exactly one request opens N concurrent
-// requests. Every one must be admitted or refused on the reservation, and the
-// total admitted must never exceed what the cap allows.
-func TestAdmit_ConcurrentRequestsDoNotOvershootBudget(t *testing.T) {
-	// The fake usage is 1000 in + 500 out at 2.5M/10M micros per 1M tokens:
-	// cost = (1000*2_500_000 + 500*10_000_000)/1000 = 7_500_000 nanos.
-	const oneCost = 7_500_000
-	// A cap of 1.5 requests' worth: at most one can be admitted at a time.
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: oneCost + oneCost/2})
-	bp := newBlockingProvider(llm.Usage{Input: 1000, Output: 500})
-	e.setProvider(bp)
-
-	const n = 8
-	var wg sync.WaitGroup
-	codes := make([]int, n)
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+// A key whose limit fits exactly one request opens N concurrent requests.
+// Every one must be admitted or refused on the reservation, and the total
+// admitted must never exceed what the limit allows.
+func TestAdmit_ConcurrentRequestsDoNotOvershoot(t *testing.T) {
+	// Each request uses 1000 in + 500 out = 1500 tokens. At 2.5M/10M micros per
+	// 1M tokens that costs (1000*2_500_000 + 500*10_000_000)/1000 = 7_500_000 nanos.
+	tpm := int32(2000)
+	for name, in := range map[string]repo.KeyInput{
+		"budget": {BudgetType: "total", BudgetNanos: 11_250_000}, // 1.5 requests' worth
+		"TPM":    {TPMLimit: &tpm},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, in)
+			bp := newBlockingProvider(llm.Usage{Input: 1000, Output: 500})
+			e.setProvider(bp)
 			// max_tokens pins the estimate to the actual usage, so the
-			// arithmetic below is exact rather than heuristic.
-			body := `{"model":"fast","max_tokens":500,"messages":[{"role":"user","content":"` +
-				strings.Repeat("x", 4000) + `"}]}`
-			w := httptest.NewRecorder()
-			r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
-			r.Header.Set("Authorization", "Bearer "+e.raw)
-			e.h.ServeHTTP(w, r)
-			codes[i] = w.Code
-		}()
-	}
+			// arithmetic above is exact rather than heuristic.
+			body := `{"model":"fast","max_tokens":500,"messages":[{"role":"user","content":"` + strings.Repeat("x", 4000) + `"}]}`
 
-	// Wait until the first request is parked inside upstream, so the rest are
-	// genuinely concurrent with an in-flight request.
-	select {
-	case <-bp.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no request reached upstream")
-	}
-	// Give the others time to be admitted or refused while the first is held.
-	time.Sleep(300 * time.Millisecond)
-	bp.releaseAll()
-	wg.Wait()
-
-	admitted := 0
-	for _, c := range codes {
-		if c == 200 {
-			admitted++
-		}
-	}
-	// The reservation is settled with actual usage equal to the estimate, so
-	// exactly one request fits. Two would be 15M against a 11.25M cap.
-	if admitted > 1 {
-		t.Fatalf("budget overshot: %d requests admitted against a cap fitting 1 (codes=%v)", admitted, codes)
-	}
-	if admitted == 0 {
-		t.Fatalf("nothing admitted; the cap should fit exactly one request (codes=%v)", codes)
-	}
-}
-
-// TestAdmit_ConcurrentRequestsDoNotOvershootTPM is #28's acceptance test.
-func TestAdmit_ConcurrentRequestsDoNotOvershootTPM(t *testing.T) {
-	// Each request uses 1500 tokens (1000 in + 500 out). A 2000-token limit
-	// fits one request, not two.
-	limit := int32(2000)
-	e := newEnv(t, repo.KeyInput{TPMLimit: &limit})
-	bp := newBlockingProvider(llm.Usage{Input: 1000, Output: 500})
-	e.setProvider(bp)
-
-	const n = 8
-	var wg sync.WaitGroup
-	codes := make([]int, n)
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			body := `{"model":"fast","max_tokens":500,"messages":[{"role":"user","content":"` +
-				strings.Repeat("x", 4000) + `"}]}`
-			w := httptest.NewRecorder()
-			r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
-			r.Header.Set("Authorization", "Bearer "+e.raw)
-			e.h.ServeHTTP(w, r)
-			codes[i] = w.Code
-		}()
-	}
-	time.Sleep(400 * time.Millisecond)
-	bp.releaseAll()
-	wg.Wait()
-
-	admitted := 0
-	for _, c := range codes {
-		if c == 200 {
-			admitted++
-		}
-	}
-	if admitted > 1 {
-		t.Fatalf("TPM overshot: %d requests admitted against a 2000-token limit each using 1500 (codes=%v)", admitted, codes)
-	}
-	if admitted == 0 {
-		t.Fatalf("nothing admitted; the limit should fit exactly one request (codes=%v)", codes)
+			const n = 8
+			codes := make(chan int, n)
+			for range n {
+				go func() { codes <- e.do("POST", "/v1/chat/completions", e.raw, body).Code }()
+			}
+			// Hold every admitted request inside upstream until all n are
+			// decided, so they are genuinely in flight together.
+			admitted := 0
+			for range n {
+				select {
+				case <-bp.entered:
+					admitted++
+				case code := <-codes:
+					if code != 429 {
+						t.Errorf("refused with %d, want 429", code)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("a request was neither admitted nor refused")
+				}
+			}
+			bp.releaseAll()
+			if admitted != 1 {
+				t.Fatalf("%d requests admitted against a limit fitting 1", admitted)
+			}
+			if code := <-codes; code != 200 {
+				t.Fatalf("the admitted request got %d", code)
+			}
+		})
 	}
 }
 
@@ -176,7 +135,7 @@ func TestAdmit_ConcurrentRequestsDoNotOvershootTPM(t *testing.T) {
 // recorder commits it within ~2s, and holding it too would double-count every
 // committed request. See core/cache.Settle.
 func TestAdmit_ReservationReleasedOnSuccess(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000})
+	e := newEnv(t, budgetAndTPM())
 	ctx := context.Background()
 
 	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 200 {
@@ -201,7 +160,7 @@ func TestAdmit_ReservationReleasedOnSuccess(t *testing.T) {
 // TestAdmit_ReservationReleasedOnUpstreamError: a failed upstream call still
 // occupied in-flight budget, and must not keep occupying it.
 func TestAdmit_ReservationReleasedOnUpstreamError(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000})
+	e := newEnv(t, budgetAndTPM())
 	e.prov.err = &llm.UpstreamError{Status: 503, Message: "overloaded"}
 	ctx := context.Background()
 
@@ -217,7 +176,7 @@ func TestAdmit_ReservationReleasedOnUpstreamError(t *testing.T) {
 // finish(), so only the deferred release prevents a leak. This is the path
 // most likely to be forgotten.
 func TestAdmit_ReservationReleasedOnBadRequest(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000})
+	e := newEnv(t, budgetAndTPM())
 	e.prov.err = llm.ErrBadRequest
 	ctx := context.Background()
 
@@ -236,7 +195,7 @@ func TestAdmit_ReservationReleasedOnBadRequest(t *testing.T) {
 // (otherwise the test would pass vacuously against a build that never reserves
 // at all, which is how the original bug went unnoticed).
 func TestAdmit_ReservationReleasedOnClientDisconnect(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000})
+	e := newEnv(t, budgetAndTPM())
 	bp := newBlockingProvider(llm.Usage{Input: 1000, Output: 500})
 	e.setProvider(bp)
 	ctx := context.Background()
@@ -277,37 +236,22 @@ func TestAdmit_ReservationReleasedOnClientDisconnect(t *testing.T) {
 	}
 }
 
-// TestAdmit_RefusalReleasesEvenWithDeadReserveContext pins the reason admit()
-// releases on a detached context rather than r.Context().
-//
-// When the client disconnects, r.Context() is cancelled — which is exactly when
-// a reservation is most likely to be stranded, because the request is refused
-// or abandoned rather than settled. Releasing on that context would silently
-// no-op, so this calls release with a dead context and asserts the budget is
-// still returned.
-func TestAdmit_RefusalReleasesEvenWithDeadReserveContext(t *testing.T) {
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000})
-	ctx := context.Background()
-
-	// Reserve as admit() would, then release with a cancelled context.
-	if _, _, err := e.srv.Cache.Reserve(ctx, "key", e.key.ID, 5_000_000, 0); err != nil {
-		t.Fatal(err)
+// TestAdmit_ReservationReleasedAfterClientLeft: r.Context() is dead once the
+// client disconnects, which is exactly when a reservation is most likely to be
+// stranded. The release must not run on it.
+func TestAdmit_ReservationReleasedAfterClientLeft(t *testing.T) {
+	e := newEnv(t, budgetAndTPM())
+	ctx, leave := context.WithCancel(context.Background())
+	e.prov.during = func(context.Context) { leave() }
+	e.prov.err = llm.ErrBadRequest // skips finish(): only the deferred release can free the estimate
+	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(chatBody)).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+e.raw)
+	e.h.ServeHTTP(httptest.NewRecorder(), r)
+	if ctx.Err() == nil {
+		t.Fatal("precondition: the request never reached the provider")
 	}
-	dead, cancel := context.WithCancel(ctx)
-	cancel()
-	if err := e.srv.Cache.Release(dead, "key", e.key.ID, 5_000_000, 0); err == nil {
-		t.Fatal("expected the dead context to fail the release, which is why admit() must not use r.Context()")
-	}
-	// The reservation is still held: the caller must retry on a live context.
-	if cost, _, _ := e.srv.Cache.Reserved(ctx, "key", e.key.ID); cost != 5_000_000 {
-		t.Fatalf("precondition: expected the reservation to survive a dead-context release, got %d", cost)
-	}
-	// admit()'s own release path uses context.Background(), which succeeds.
-	if err := e.srv.Cache.Release(ctx, "key", e.key.ID, 5_000_000, 0); err != nil {
-		t.Fatal(err)
-	}
-	if cost, _, _ := e.srv.Cache.Reserved(ctx, "key", e.key.ID); cost != 0 {
-		t.Fatalf("release should clear the reservation, got %d", cost)
+	if cost, tokens, err := e.srv.Cache.Reserved(context.Background(), "key", e.key.ID); err != nil || cost != 0 || tokens != 0 {
+		t.Fatalf("reservation leaked after the client left: cost=%d tpm=%d err=%v", cost, tokens, err)
 	}
 }
 
@@ -343,27 +287,76 @@ func TestAdmit_NoReservationLeakUnderChurn(t *testing.T) {
 	}
 }
 
-// TestAdmit_ReservationReleasedOnRPMLimit: a refusal from a LATER check must
-// release reservations taken by an earlier scope within the SAME request, or a
-// rejected request permanently consumes budget it never used.
+// TestAdmit_RefusalHoldsNothing: a refusal must release what earlier scopes and
+// the refusing scope itself reserved within the SAME request, or a rejected
+// request permanently consumes budget it never used.
 //
-// The key has a budget (reserved first, since key is the tightest scope) and an
-// RPM limit of 1. The first request settles normally and burns the RPM slot.
-// The second reserves the key's budget, then is refused by RPM — so the
-// reservation taken moments earlier in the same call must be released.
-func TestAdmit_ReservationReleasedOnRPMLimit(t *testing.T) {
-	one := int32(1)
-	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 100_000_000, RPMLimit: &one})
-	ctx := context.Background()
+// The key (the tightest scope) has a budget and a TPM limit with room, so both
+// are reserved before the group refuses.
+func TestAdmit_RefusalHoldsNothing(t *testing.T) {
+	for _, tc := range []struct{ limit, set, code string }{
+		{"budget", `budget_type='total', budget_nanos=1`, "budget_exceeded"},
+		{"TPM", `budget_type='total', budget_nanos=100000000, tpm_limit=1`, "rate_limit_exceeded"},
+		{"RPM", `budget_type='total', budget_nanos=100000000, tpm_limit=1000000, rpm_limit=1`, "rate_limit_exceeded"},
+	} {
+		t.Run(tc.limit, func(t *testing.T) {
+			e := newEnv(t, budgetAndTPM())
+			ctx := context.Background()
+			at := time.Now().Truncate(time.Minute).Add(45 * time.Second)
+			e.srv.Now = func() time.Time { return at }
+			if _, err := e.db.Pool.Exec(ctx, `UPDATE groups SET `+tc.set+` WHERE id=$1`, e.key.GroupID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.srv.Cache.HitRPM(ctx, "group", e.key.GroupID, at); err != nil { // the one request RPM allows
+				t.Fatal(err)
+			}
+			w := e.do("POST", "/v1/chat/completions", e.raw, chatBody)
+			if w.Code != 429 || errCode(t, w) != tc.code || !strings.Contains(w.Body.String(), "group") {
+				t.Fatalf("want 429 %s from the group, got %d %s", tc.code, w.Code, w.Body)
+			}
+			if retry := w.Header().Get("Retry-After"); tc.code == "rate_limit_exceeded" && retry != "15" {
+				t.Fatalf("Retry-After=%q at :45, want 15", retry)
+			}
+			if len(e.records) != 0 {
+				t.Fatalf("refused request recorded: %+v", e.records)
+			}
+			for scope, id := range map[string]string{"key": e.key.ID, "group": e.key.GroupID} {
+				if cost, tokens, err := e.srv.Cache.Reserved(ctx, scope, id); err != nil || cost != 0 || tokens != 0 {
+					t.Errorf("%s reservation leaked: cost=%d tpm=%d err=%v", scope, cost, tokens, err)
+				}
+			}
+		})
+	}
+}
 
-	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 200 {
-		t.Fatalf("first %d %s", w.Code, w.Body)
-	}
-	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 429 {
-		t.Fatalf("second should be rate limited, got %d %s", w.Code, w.Body)
-	}
-	if cost, tokens, _ := e.srv.Cache.Reserved(ctx, "key", e.key.ID); cost != 0 || tokens != 0 {
-		t.Fatalf("reservation leaked on RPM refusal: cost=%d tpm=%d", cost, tokens)
+// TestAdmit_RedisDownFailsClosed: a limit that can't be checked must refuse,
+// never admit. A key with no limits doesn't need Redis and keeps working.
+func TestAdmit_RedisDownFailsClosed(t *testing.T) {
+	limit := int32(1_000_000)
+	for name, in := range map[string]repo.KeyInput{
+		"budget":   {BudgetType: "total", BudgetNanos: 100_000_000},
+		"TPM":      {TPMLimit: &limit},
+		"RPM":      {RPMLimit: &limit},
+		"no limit": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, in)
+			mr := miniredis.RunT(t)
+			mr.SetError("ERR down")
+			e.srv.Cache = cache.FromClient(redis.NewClient(&redis.Options{Addr: mr.Addr()}))
+			reached := false
+			e.prov.during = func(context.Context) { reached = true }
+			w := e.do("POST", "/v1/chat/completions", e.raw, chatBody)
+			if name == "no limit" {
+				if w.Code != 200 || !reached {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				return
+			}
+			if w.Code != 503 || errCode(t, w) != "rate_limiter_unavailable" || reached {
+				t.Fatalf("reached upstream=%v: %d %s", reached, w.Code, w.Body)
+			}
+		})
 	}
 }
 
@@ -376,7 +369,6 @@ func TestAdmit_ReservationReleasedOnRPMLimit(t *testing.T) {
 // because `>` and the double-charge cancelled at that one boundary.
 func TestAdmit_BudgetCapacityIsExactlyTheLimit(t *testing.T) {
 	const est = 10_245_000 // chatBody's estimate: 1024 default output at fast prices
-	const actual = 7_500_000
 	ctx := context.Background()
 	e := newEnv(t, repo.KeyInput{BudgetType: "total", BudgetNanos: 3 * est})
 
@@ -388,9 +380,10 @@ func TestAdmit_BudgetCapacityIsExactlyTheLimit(t *testing.T) {
 		}
 		admitted++
 		// Simulate the recorder committing this request's spend between
-		// requests, which is what happens in production within 2s.
+		// requests, which is what happens in production within 2s. Spending
+		// the full estimate puts the third request exactly on the cap.
 		if _, err := e.db.Pool.Exec(ctx,
-			`UPDATE api_keys SET spend_nanos = spend_nanos + $1 WHERE id=$2`, actual, e.key.ID); err != nil {
+			`UPDATE api_keys SET spend_nanos = spend_nanos + $1 WHERE id=$2`, est, e.key.ID); err != nil {
 			t.Fatal(err)
 		}
 	}

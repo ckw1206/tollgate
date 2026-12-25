@@ -41,7 +41,9 @@ func TestRecordSpend_IncrementsCountersAndLogs(t *testing.T) {
 	f := newFixture(t, "monthly")
 	ctx := context.Background()
 	now := time.Now()
-	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(100, now), f.rec(250, now)}); err != nil {
+	failed := f.rec(250, now)
+	failed.Status, failed.ErrorMessage = "error", "overloaded"
+	if _, err := f.s.RecordSpend(ctx, []repo.SpendRecord{f.rec(100, now), failed}); err != nil {
 		t.Fatal(err)
 	}
 	k, _ := f.s.GetKey(ctx, f.k.ID)
@@ -52,6 +54,10 @@ func TestRecordSpend_IncrementsCountersAndLogs(t *testing.T) {
 	rows, err := f.s.QuerySpend(ctx, repo.SpendFilter{From: now.Add(-time.Hour), To: now.Add(time.Hour), GroupBy: "model"})
 	if err != nil || len(rows) != 1 || rows[0].Requests != 2 || rows[0].CostNanos != 350 || rows[0].Bucket != "m1" {
 		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	logs, err := f.s.RecentSpend(ctx, repo.SpendFilter{From: now.Add(-time.Hour), To: now.Add(time.Hour)}, 10)
+	if err != nil || len(logs) != 2 || logs[0].ErrorMessage != "overloaded" || logs[1].ErrorMessage != "" { // newest first
+		t.Fatalf("logs=%+v err=%v", logs, err)
 	}
 }
 
@@ -515,6 +521,10 @@ func TestRecordSpend_CrossingFiresInExpiredWindowBeforeReset(t *testing.T) {
 	// SpendNanos reflects only the new window (900M), not the stale 1000M.
 	if cx[0].SpendNanos != 900_000_000 {
 		t.Fatalf("SpendNanos=%d, want 900M (not the stale 1000M)", cx[0].SpendNanos)
+	}
+	// ...and so does the reset it reports: the next one, not the one that just passed.
+	if k, _ := f.s.GetKey(ctx, f.k.ID); cx[0].BudgetResetAt == nil || !cx[0].BudgetResetAt.Equal(*k.BudgetResetAt) || !k.BudgetResetAt.After(now) {
+		t.Fatalf("BudgetResetAt=%v, want the new window's %v", cx[0].BudgetResetAt, k.BudgetResetAt)
 	}
 }
 

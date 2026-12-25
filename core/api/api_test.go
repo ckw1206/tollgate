@@ -155,6 +155,10 @@ func TestAuth_RevokedAndDisabledRejectedImmediately(t *testing.T) {
 }
 
 func TestAuth_Expired403(t *testing.T) {
+	future := time.Now().Add(time.Minute)
+	if e := newEnv(t, repo.KeyInput{ExpiresAt: &future}); e.do("POST", "/v1/chat/completions", e.raw, chatBody).Code != 200 {
+		t.Fatal("a key that hasn't expired yet was refused")
+	}
 	past := time.Now().Add(-time.Minute)
 	e := newEnv(t, repo.KeyInput{ExpiresAt: &past})
 	if w := e.do("POST", "/v1/chat/completions", e.raw, chatBody); w.Code != 403 || errCode(t, w) != "key_expired" {
@@ -165,8 +169,8 @@ func TestAuth_Expired403(t *testing.T) {
 func TestChat_NonStream_RecordsCostAndHeader(t *testing.T) {
 	e := newEnv(t, repo.KeyInput{})
 	w := e.do("POST", "/v1/chat/completions", e.raw, chatBody)
-	if w.Code != 200 || w.Header().Get("X-Tollgate-Cost") != "0.0075" {
-		t.Fatalf("%d cost=%q", w.Code, w.Header().Get("X-Tollgate-Cost"))
+	if w.Code != 200 || w.Header().Get("X-Tollgate-Cost") != "0.0075" || w.Body.String() != `{"id":"x","choices":[]}` {
+		t.Fatalf("%d cost=%q body=%s", w.Code, w.Header().Get("X-Tollgate-Cost"), w.Body)
 	}
 	if len(e.records) != 1 || e.records[0].CostNanos != 7_500_000 || e.records[0].Status != "success" || e.records[0].KeyID != e.key.ID {
 		t.Fatalf("records=%+v", e.records)
@@ -213,15 +217,25 @@ func TestChat_BudgetExceeded(t *testing.T) {
 	}
 }
 
+// A refused upstream call is recorded with its status and costs nothing, on a
+// priced and a $0 model alike. A status that isn't an error one becomes 502.
 func TestChat_UpstreamErrorRecorded(t *testing.T) {
 	e := newEnv(t, repo.KeyInput{})
-	e.prov.err = &llm.UpstreamError{Status: 503, Message: "overloaded"}
-	w := e.do("POST", "/v1/chat/completions", e.raw, chatBody)
-	if w.Code != 503 || errCode(t, w) != "upstream_error" {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
-	if len(e.records) != 1 || e.records[0].Status != "error" || e.records[0].HTTPStatus != 503 {
-		t.Fatalf("records=%+v", e.records)
+	for _, model := range []string{"fast", "slow"} {
+		for upstream, want := range map[int]int{503: 503, 400: 400, 302: 502, 0: 502} {
+			e.records = nil
+			e.prov.err = &llm.UpstreamError{Status: upstream, Message: "overloaded"}
+			w := e.do("POST", "/v1/chat/completions", e.raw, strings.Replace(chatBody, "fast", model, 1))
+			if w.Code != want || errCode(t, w) != "upstream_error" {
+				t.Fatalf("%s, upstream %d: got %d %s, want %d", model, upstream, w.Code, w.Body, want)
+			}
+			if len(e.records) != 1 {
+				t.Fatalf("%s, upstream %d: records=%+v", model, upstream, e.records)
+			}
+			if r := e.records[0]; r.Status != "error" || r.HTTPStatus != want || r.CostNanos != 0 || r.InputTokens != 0 {
+				t.Fatalf("%s, upstream %d: record=%+v", model, upstream, r)
+			}
+		}
 	}
 }
 
@@ -240,8 +254,9 @@ func TestChat_Stream(t *testing.T) {
 	e := newEnv(t, repo.KeyInput{})
 	e.prov.chunks = []string{`{"a":1}`, `{"a":2}`}
 	w := e.do("POST", "/v1/chat/completions", e.raw, `{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
-	if w.Header().Get("Content-Type") != "text/event-stream" {
-		t.Fatalf("ct=%q", w.Header().Get("Content-Type"))
+	// X-Accel-Buffering: nginx would otherwise hold the stream back.
+	if w.Header().Get("Content-Type") != "text/event-stream" || w.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("headers=%v", w.Header())
 	}
 	if w.Body.String() != "data: {\"a\":1}\n\ndata: {\"a\":2}\n\ndata: [DONE]\n\n" {
 		t.Fatalf("body=%q", w.Body)
@@ -560,8 +575,40 @@ func TestModelAccess_GroupUnionExtrasThenKey(t *testing.T) {
 func TestEmbeddings(t *testing.T) {
 	e := newEnv(t, repo.KeyInput{})
 	w := e.do("POST", "/v1/embeddings", e.raw, `{"model":"fast","input":"hi"}`)
-	if w.Code != 200 || len(e.records) != 1 || e.records[0].InputTokens != 3 {
-		t.Fatalf("%d %s %+v", w.Code, w.Body, e.records)
+	if w.Code != 200 || w.Body.String() != `{"data":[]}` || w.Header().Get("X-Tollgate-Cost") != "0.0000075" {
+		t.Fatalf("%d cost=%q body=%s", w.Code, w.Header().Get("X-Tollgate-Cost"), w.Body)
+	}
+	if len(e.records) != 1 || e.records[0].InputTokens != 3 || e.records[0].CostNanos != 7_500 {
+		t.Fatalf("records=%+v", e.records)
+	}
+	for body, want := range map[string]int{`{"input":"hi"}`: 400, `nope`: 400, `{"model":"ghost","input":"hi"}`: 404} {
+		if w := e.do("POST", "/v1/embeddings", e.raw, body); w.Code != want {
+			t.Fatalf("%s: got %d %s, want %d", body, w.Code, w.Body, want)
+		}
+	}
+	if len(e.records) != 1 {
+		t.Fatal("rejected requests must not be recorded")
+	}
+}
+
+// A refused embedding costs nothing and holds nothing, whether the provider can't
+// do embeddings (never sent, not recorded) or the upstream turned it down.
+func TestEmbeddings_RefusedIsFree(t *testing.T) {
+	for want, err := range map[int]error{400: llm.ErrBadRequest, 503: &llm.UpstreamError{Status: 503, Message: "overloaded"}} {
+		e := newEnv(t, budgetAndTPM())
+		e.prov.embedErr = err
+		if w := e.do("POST", "/v1/embeddings", e.raw, `{"model":"fast","input":"hi"}`); w.Code != want {
+			t.Fatalf("got %d %s, want %d", w.Code, w.Body, want)
+		}
+		if want == 400 && len(e.records) != 0 {
+			t.Fatalf("recorded a request that never left: %+v", e.records)
+		}
+		if want == 503 && (len(e.records) != 1 || e.records[0].HTTPStatus != 503 || e.records[0].CostNanos != 0) {
+			t.Fatalf("records=%+v, want one at no cost", e.records)
+		}
+		if cost, tokens, err := e.srv.Cache.Reserved(context.Background(), "key", e.key.ID); err != nil || cost != 0 || tokens != 0 {
+			t.Fatalf("%d leaked its reservation: cost=%d tpm=%d err=%v", want, cost, tokens, err)
+		}
 	}
 }
 
@@ -688,6 +735,22 @@ func TestChat_StreamCutBeforeUsage_BillsAnEstimate(t *testing.T) {
 				t.Fatalf("record=%+v", got)
 			}
 		})
+	}
+}
+
+// Everything a model generates counts toward a cut stream's estimate, not only
+// its visible text: reasoning, refusals and tool-call arguments are billed too.
+func TestChat_StreamCutBeforeUsage_CountsEveryKindOfOutput(t *testing.T) {
+	e := newEnv(t, repo.KeyInput{})
+	text := `"` + strings.Repeat("word", 10) + `"` // 40 bytes ≈ 10 tokens
+	for _, delta := range []string{`"content":` + text, `"reasoning_content":` + text, `"reasoning":` + text, `"refusal":` + text,
+		`"tool_calls":[{"function":{"arguments":` + text + `}}]`, `"role":"assistant"`} {
+		e.prov.chunks = append(e.prov.chunks, `{"choices":[{"delta":{`+delta+`}}]}`)
+	}
+	e.prov.usage, e.prov.err = llm.Usage{}, &llm.UpstreamError{Status: 502, Message: "context deadline exceeded"}
+	e.do("POST", "/v1/chat/completions", e.raw, streamBody)
+	if len(e.records) != 1 || e.records[0].OutputTokens != 50 {
+		t.Fatalf("records=%+v, want 50 output tokens", e.records)
 	}
 }
 
